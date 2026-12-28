@@ -1,8 +1,28 @@
-# Daphne
+<div align="center">
+  <img src="assets/daphne-logo.png" alt="Daphne Logo" width="76" height="76" />
+  <h1>Daphne</h1>
+  <p>A lightweight Windows multi-output audio router written in Rust using <strong>WASAPI Loopback</strong>.</p>
 
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+  <p>
+    <a href="https://opensource.org/licenses/Apache-2.0"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache 2.0" /></a>
+    <a href="https://github.com/aelthrin/daphne/releases/latest"><img src="https://img.shields.io/github/v/release/aelthrin/daphne?color=674FA3" alt="Latest Release" /></a>
+    <a href="https://github.com/aelthrin/daphne/actions/workflows/license-check.yml"><img src="https://github.com/aelthrin/daphne/actions/workflows/license-check.yml/badge.svg" alt="License &amp; SPDX Check" /></a>
+  </p>
 
-A lightweight Windows multi-output audio router written in Rust. Daphne captures playback from any Windows output device via **WASAPI Loopback** and routes it simultaneously to multiple headphones or speakers without requiring a virtual audio driver.
+  <img src="docs/screenshots/daphne-ui.png" alt="Daphne Material Design 3 UI" width="440" />
+</div>
+
+---
+
+Daphne captures playback from any Windows output device via **WASAPI Loopback** and routes it simultaneously to multiple headphones or speakers without requiring a virtual audio driver.
+
+## Download
+
+Prebuilt Windows (x64) binaries are available on the [Releases](https://github.com/aelthrin/daphne/releases/latest) page:
+
+- **Windows Installer (`Daphne-Setup-0.2.0.exe`):** Recommended for most users. Includes Start Menu shortcut, optional Desktop shortcut, optional Windows startup entry, and a standard uninstaller.
+- **Portable ZIP (`Daphne-Portable-0.2.0-x64.zip`):** Extract and run `daphne.exe` directly without installation.
+- **Checksums (`SHA256SUMS.txt`):** SHA-256 hashes for verifying downloaded binaries.
 
 ## Features
 
@@ -13,13 +33,23 @@ A lightweight Windows multi-output audio router written in Rust. Daphne captures
 - **Low background footprint:** Minimizes to the system tray with `0 FPS` UI sleep and working-set memory trimming while keeping audio routing active.
 - **Single instance & localization:** Enforces a single running instance via Windows Named Mutex/Event (focusing the existing window on relaunch) and includes English and Turkish UI translations with Light/Dark Material Design 3 themes.
 
-## Requirements
+## Usage
+
+1. Install Daphne via the Windows Installer or extract the Portable ZIP and launch `daphne.exe`.
+2. Select a **Source Device** (defaults to the current Windows default playback device).
+3. Enable one or more **Output Devices** and adjust per-device volume or delay as needed.
+4. Click **Start** to begin routing.
+5. Closing the window minimizes Daphne to the system tray when **Minimize to tray on close** is enabled in **Settings**.
+
+## Building from Source
+
+### Requirements
 
 - Windows 10 or Windows 11 (x64)
 - Rust toolchain (`x86_64-pc-windows-gnu` recommended for embedding Windows resources via `windres`; `x86_64-pc-windows-msvc` also builds cleanly)
 - Optional: [Inno Setup 6](https://jrsoftware.org/isinfo.php) to package the Windows installer
 
-## Building from Source
+### Commands
 
 ```powershell
 # Run unit tests
@@ -27,23 +57,10 @@ cargo test
 
 # Build optimized release binary (target\release\daphne.exe)
 cargo build --release
-```
 
-### Packaging the Windows Installer (Optional)
-
-```powershell
+# Package the Windows installer (optional -> dist\Daphne-Setup-0.2.0.exe)
 ISCC.exe installer\daphne.iss
 ```
-
-This produces `dist\Daphne-Setup-0.2.0.exe` (excluded from Git via `.gitignore`).
-
-## Usage
-
-1. Launch `daphne.exe`.
-2. Select a **Source Device** (defaults to the current Windows default playback device).
-3. Enable one or more **Output Devices** and adjust per-device volume or delay as needed.
-4. Click **Start** to begin routing.
-5. Closing the window minimizes Daphne to the system tray when **Minimize to tray on close** is enabled in **Settings**.
 
 ## Architecture
 
