@@ -10,9 +10,9 @@
   </p>
 
   <p>
-    <img src="docs/screenshots/daphne-dark-en.png" alt="Daphne Dark Theme (English)" width="46%" />
+    <img src="docs/screenshots/daphne-dark-en.jpg" alt="Daphne Dark Theme (English)" width="46%" />
     &nbsp;&nbsp;
-    <img src="docs/screenshots/daphne-light-tr.png" alt="Daphne Light Theme (Turkish)" width="46%" />
+    <img src="docs/screenshots/daphne-light-tr.jpg" alt="Daphne Light Theme (Turkish)" width="46%" />
   </p>
 </div>
 
