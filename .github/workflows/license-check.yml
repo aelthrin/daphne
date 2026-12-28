@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 aelthrin
+# SPDX-License-Identifier: Apache-2.0
+
+name: License & SPDX Check
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  license-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify required root license files
+        run: |
+          for file in LICENSE NOTICE THIRD_PARTY_NOTICES.md CONTRIBUTING.md; do
+            if [ ! -f "$file" ]; then
+              echo "ERROR: Missing required root file: $file"
+              exit 1
+            fi
+          done
+          grep -q 'license = "Apache-2.0"' Cargo.toml || {
+            echo "ERROR: Cargo.toml must declare license = \"Apache-2.0\""
+            exit 1
+          }
+
+      - name: Verify SPDX headers on source files
+        run: |
+          missing=0
+          while IFS= read -r -d '' file; do
+            if ! head -n 5 "$file" | grep -q "SPDX-FileCopyrightText:" || \
+               ! head -n 5 "$file" | grep -q "SPDX-License-Identifier: Apache-2.0"; then
+              echo "ERROR: Missing SPDX header in $file"
+              missing=1
+            fi
+          done < <(find build.rs src assets installer -type f \( -name "*.rs" -o -name "*.rc" -o -name "*.iss" \) -print0)
+
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "All source files carry valid Apache-2.0 SPDX headers."
