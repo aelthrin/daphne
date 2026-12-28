@@ -9,7 +9,11 @@
     <a href="https://github.com/aelthrin/daphne/actions/workflows/license-check.yml"><img src="https://github.com/aelthrin/daphne/actions/workflows/license-check.yml/badge.svg" alt="License &amp; SPDX Check" /></a>
   </p>
 
-  <img src="docs/screenshots/daphne-ui.png" alt="Daphne Material Design 3 UI" width="440" />
+  <p>
+    <img src="docs/screenshots/daphne-dark-en.png" alt="Daphne Dark Theme (English)" width="46%" />
+    &nbsp;&nbsp;
+    <img src="docs/screenshots/daphne-light-tr.png" alt="Daphne Light Theme (Turkish)" width="46%" />
+  </p>
 </div>
 
 ---
