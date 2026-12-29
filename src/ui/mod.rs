@@ -123,6 +123,7 @@ pub struct DaphneApp {
     ui_error: Option<String>,
     config_dirty: bool,
     hwnd_captured: bool,
+    pending_startup_hide: bool,
     all_muted: bool,
     startup_trim_done: bool,
     started_at: Instant,
@@ -145,7 +146,9 @@ impl DaphneApp {
         }
         apply_md3_theme(&cc.egui_ctx, config.theme_mode);
 
-        let is_visible = Arc::new(AtomicBool::new(!start_minimized));
+        // İlk karede tam arayüzün çizilmesi için başlangıçta görünür kabul et;
+        // `--minimized` ise ilk kare biter bitmez küçültülüp sistem tepsisine gizlenecek.
+        let is_visible = Arc::new(AtomicBool::new(true));
         let force_quit = Arc::new(AtomicBool::new(false));
         let tray = TrayController::new(
             cc.egui_ctx.clone(),
@@ -187,6 +190,7 @@ impl DaphneApp {
             ui_error: None,
             config_dirty: false,
             hwnd_captured: false,
+            pending_startup_hide: start_minimized,
             all_muted: false,
             startup_trim_done: false,
             started_at: now,
@@ -997,6 +1001,13 @@ impl eframe::App for DaphneApp {
             if hwnd != 0 {
                 if let Some(tray) = &self.tray {
                     tray.set_hwnd(hwnd);
+                    if self.pending_startup_hide {
+                        self.pending_startup_hide = false;
+                        // 1. kare sonunda eframe post_rendering() çalışırken pencereyi anında simge durumuna al
+                        // ve 120ms sonra görev çubuğundan gizleyip 0% CPU + ~2.5 MB RAM uykusuna geçir.
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                        tray.hide_after_startup(hwnd);
+                    }
                 }
                 self.hwnd_captured = true;
             }

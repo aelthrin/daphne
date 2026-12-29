@@ -102,6 +102,7 @@ fn dispatch_tray_action(
             is_visible.store(true, Ordering::SeqCst);
             pending_action.store(ACTION_SHOW, Ordering::SeqCst);
             win32_show_and_focus_window(hwnd);
+            egui_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
             egui_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
             egui_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
             egui_ctx.request_repaint();
@@ -308,6 +309,32 @@ impl TrayController {
                 // ControlFlow::Wait'e geçtikten sonra pencereyi görev çubuğundan gizle.
                 thread::sleep(Duration::from_millis(120));
                 if visible.load(Ordering::Relaxed) || fq.load(Ordering::Relaxed) || hwnd_target == 0 {
+                    return;
+                }
+                win32_hide_window(hwnd_target);
+            })
+            .ok();
+    }
+
+    /// `--minimized` ile başlangıçta eframe'in 1. kare sonunda zorla `set_visible(true)`
+    /// çağırmasının hemen ardından pencereyi görev çubuğundan gizler ve belleği sıkıştırır.
+    pub fn hide_after_startup(&self, hwnd_target: isize) {
+        self.set_hwnd(hwnd_target);
+
+        let visible = Arc::clone(&self.is_visible);
+        let fq = Arc::clone(&self.force_quit);
+        thread::Builder::new()
+            .name("daphne-startup-hide".into())
+            .spawn(move || {
+                // 1. kare tam çizilip post_rendering() + Minimized(true) tamamlanınca gizle.
+                thread::sleep(Duration::from_millis(120));
+                if fq.load(Ordering::Relaxed) || hwnd_target == 0 {
+                    return;
+                }
+                visible.store(false, Ordering::SeqCst);
+                win32_minimize_window(hwnd_target);
+                thread::sleep(Duration::from_millis(80));
+                if visible.load(Ordering::Relaxed) || fq.load(Ordering::Relaxed) {
                     return;
                 }
                 win32_hide_window(hwnd_target);
