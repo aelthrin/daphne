@@ -50,7 +50,7 @@ pub fn set_startup_enabled(enable: bool) -> bool {
 
         let ok = if enable {
             if let Ok(exe_path) = std::env::current_exe() {
-                let cmd = format!("\"{}\"", exe_path.display());
+                let cmd = format!("\"{}\" --minimized", exe_path.display());
                 let wide_cmd = to_wide(&cmd);
                 let bytes = std::slice::from_raw_parts(
                     wide_cmd.as_ptr() as *const u8,

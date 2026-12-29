@@ -19,8 +19,10 @@ fn main() -> eframe::Result<()> {
         std::process::exit(0);
     };
 
+    let start_minimized = std::env::args().any(|arg| arg == "--minimized" || arg == "--tray");
+
     let icon_rgba = tray::generate_daphne_icon_rgba(64);
-    let viewport = ViewportBuilder::default()
+    let mut viewport = ViewportBuilder::default()
         .with_title(tray::WINDOW_TITLE)
         .with_inner_size(Vec2::new(520.0, 600.0))
         .with_min_inner_size(Vec2::new(430.0, 440.0))
@@ -29,6 +31,9 @@ fn main() -> eframe::Result<()> {
             width: 64,
             height: 64,
         });
+    if start_minimized {
+        viewport = viewport.with_visible(false).with_active(false);
+    }
 
     let options = eframe::NativeOptions {
         viewport,
@@ -43,7 +48,7 @@ fn main() -> eframe::Result<()> {
             let guard = guard_slot
                 .take()
                 .expect("SingleInstanceGuard yalnızca bir kez alınabilir");
-            Ok(Box::new(ui::DaphneApp::new(cc, guard)))
+            Ok(Box::new(ui::DaphneApp::new(cc, guard, start_minimized)))
         }),
     )
 }

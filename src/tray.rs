@@ -100,8 +100,10 @@ fn dispatch_tray_action(
     match triggered {
         ACTION_SHOW => {
             is_visible.store(true, Ordering::SeqCst);
-            win32_show_and_focus_window(hwnd);
             pending_action.store(ACTION_SHOW, Ordering::SeqCst);
+            win32_show_and_focus_window(hwnd);
+            egui_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+            egui_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
             egui_ctx.request_repaint();
         }
         ACTION_QUIT => {

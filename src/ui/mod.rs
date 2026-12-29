@@ -132,12 +132,20 @@ pub struct DaphneApp {
 }
 
 impl DaphneApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, mut instance_guard: SingleInstanceGuard) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        mut instance_guard: SingleInstanceGuard,
+        start_minimized: bool,
+    ) -> Self {
         let mut config = AppConfig::load();
         config.launch_with_windows = startup::is_startup_enabled();
+        // Eski başlangıç kayıtlarını otomatik olarak `--minimized` argümanıyla güncelle.
+        if config.launch_with_windows {
+            let _ = startup::set_startup_enabled(true);
+        }
         apply_md3_theme(&cc.egui_ctx, config.theme_mode);
 
-        let is_visible = Arc::new(AtomicBool::new(true));
+        let is_visible = Arc::new(AtomicBool::new(!start_minimized));
         let force_quit = Arc::new(AtomicBool::new(false));
         let tray = TrayController::new(
             cc.egui_ctx.clone(),
@@ -191,6 +199,10 @@ impl DaphneApp {
 
         if app.config.auto_start_routing {
             app.start_routing();
+        }
+
+        if start_minimized {
+            trim_process_memory();
         }
 
         app
