@@ -3,7 +3,7 @@
 ; Daphne — Windows Kurulum Sihirbazı (Inno Setup 6)
 
 #define MyAppName "Daphne"
-#define MyAppVersion "0.2.0"
+#define MyAppVersion "0.2.1"
 #define MyAppPublisher "aelthrin"
 #define MyAppExeName "daphne.exe"
 

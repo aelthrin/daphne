@@ -944,7 +944,7 @@ impl DaphneApp {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.label(
-                                RichText::new("Daphne v0.2.0")
+                                RichText::new("Daphne v0.2.1")
                                     .size(Md3Type::TITLE_SMALL)
                                     .strong()
                                     .color(c.on_surface),
