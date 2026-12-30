@@ -253,11 +253,22 @@ pub fn apply_md3_theme(ctx: &egui::Context, mode: ThemeMode) {
 
     ctx.set_visuals(visuals);
 
-    // 4px/8px grid'e uygun ferah egui spacing
+    // 4px/8px grid'e uygun ferah egui spacing, çakışmasız sabit scrollbar kanalı ve hızlı tooltip
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = Vec2::new(Md3Space::SM, Md3Space::SM);
     style.spacing.button_padding = Vec2::new(Md3Space::LG, Md3Space::SM);
     style.spacing.slider_width = 180.0;
     style.spacing.combo_height = 240.0;
+
+    // Kaydırma çubuğu içerikle asla çakışmasın (yüzen yerine ayrılmış sabit kanal).
+    style.spacing.scroll = egui::style::ScrollStyle::solid();
+    style.spacing.scroll.bar_width = 8.0;
+    style.spacing.scroll.bar_inner_margin = 6.0;
+    style.spacing.scroll.bar_outer_margin = 2.0;
+
+    // Genel tooltip'ler için doğal (~550 ms) gecikme; aktif ses ikonu kendi hızlı tooltip'ini kullanır.
+    style.interaction.tooltip_delay = 0.55;
+    style.interaction.show_tooltips_only_when_still = true;
+
     ctx.set_style(style);
 }

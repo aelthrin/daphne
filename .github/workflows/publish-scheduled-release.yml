@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 aelthrin
+# SPDX-License-Identifier: Apache-2.0
+
+name: Publish Scheduled Release
+
+on:
+  schedule:
+    # 2026-12-30 12:00 TRT (UTC+3) = 09:00 UTC
+    - cron: '0 9 30 12 *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-draft-release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TARGET_TAG: v0.3.0
+    steps:
+      - name: Publish draft release
+        run: |
+          RELEASE_ID=$(gh api "repos/${{ github.repository }}/releases" \
+            --jq ".[] | select(.draft == true and .tag_name == \"${TARGET_TAG}\") | .id" \
+            | head -n 1)
+
+          if [ -z "$RELEASE_ID" ]; then
+            echo "No draft release found for ${TARGET_TAG} (already published)."
+            exit 0
+          fi
+
+          gh api --method PATCH "repos/${{ github.repository }}/releases/${RELEASE_ID}" \
+            -f draft=false \
+            -f make_latest=true
+
+          echo "Published ${TARGET_TAG} (release id: ${RELEASE_ID})."

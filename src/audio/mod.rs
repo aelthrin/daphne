@@ -4,6 +4,8 @@
 pub mod devices;
 pub mod dsp;
 pub mod engine;
+pub mod mixer;
+pub mod policy;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};

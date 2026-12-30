@@ -3,12 +3,14 @@
 ; Daphne — Windows Kurulum Sihirbazı (Inno Setup 6)
 
 #define MyAppName "Daphne"
-#define MyAppVersion "0.2.1"
+#define MyAppVersion "0.3.0"
 #define MyAppPublisher "aelthrin"
 #define MyAppExeName "daphne.exe"
 
 [Setup]
 AppId={{7F4B1E2A-9D8C-4B21-A53E-D49A218F0C72}
+AppMutex=Local\Daphne_AudioRouter_SingleInstance
+CloseApplications=yes
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}

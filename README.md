@@ -24,8 +24,8 @@ Daphne captures playback from any Windows output device via **WASAPI Loopback** 
 
 Prebuilt Windows (x64) binaries are available on the [Releases](https://github.com/aelthrin/daphne/releases/latest) page:
 
-- **Windows Installer (`Daphne-Setup-0.2.1.exe`):** Recommended for most users. Includes Start Menu shortcut, optional Desktop shortcut, optional Windows startup entry, and a standard uninstaller.
-- **Portable ZIP (`Daphne-Portable-0.2.1-x64.zip`):** Extract and run `daphne.exe` directly without installation.
+- **Windows Installer (`Daphne-Setup-0.3.0.exe`):** Recommended for most users. Includes Start Menu shortcut, optional Desktop shortcut, optional Windows startup entry, and a standard uninstaller.
+- **Portable ZIP (`Daphne-Portable-0.3.0-x64.zip`):** Extract and run `daphne.exe` directly without installation.
 - **Checksums (`SHA256SUMS.txt`):** SHA-256 hashes for verifying downloaded binaries.
 
 ## Features
@@ -33,6 +33,7 @@ Prebuilt Windows (x64) binaries are available on the [Releases](https://github.c
 - **No virtual driver required:** Uses Windows Core Audio (WASAPI) shared loopback capture and event-driven render streams.
 - **Automatic format conversion:** Handles mixed sample rates and channel layouts across output devices via `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM`.
 - **Per-output controls:** Independent enable/disable toggle, volume (`0%–200%` with soft clipping), mute, mute-all, smoothed VU meters, and `0–3000 ms` delay compensation for wired/wireless sync.
+- **Built-in Volume Mixer:** Event-driven Windows Volume Mixer tab with master volume, default output/input device switching, per-app volume/mute, per-app output/input device routing, live active-audio indicators, and priority sorting.
 - **Feedback loop protection:** Prevents routing a source device back into itself.
 - **Low background footprint:** Minimizes to the system tray with `0 FPS` UI sleep and working-set memory trimming while keeping audio routing active.
 - **Single instance & localization:** Enforces a single running instance via Windows Named Mutex/Event (focusing the existing window on relaunch) and includes English and Turkish UI translations with Light/Dark Material Design 3 themes.
@@ -62,13 +63,13 @@ cargo test
 # Build optimized release binary (target\release\daphne.exe)
 cargo build --release
 
-# Package the Windows installer (optional -> dist\Daphne-Setup-0.2.1.exe)
+# Package the Windows installer (optional -> dist\Daphne-Setup-0.3.0.exe)
 ISCC.exe installer\daphne.iss
 ```
 
 ## Architecture
 
-- `src/audio/` — WASAPI device discovery (`devices.rs`), stereo downmix / soft-clip / tiered delay line (`dsp.rs`), and lock-free ring-buffer fan-out engine (`engine.rs`).
+- `src/audio/` — WASAPI device discovery (`devices.rs`), stereo downmix / soft-clip / tiered delay line (`dsp.rs`), lock-free ring-buffer fan-out engine (`engine.rs`), event-driven Volume Mixer (`mixer.rs`), and Windows COM device policy routing (`policy.rs`).
 - `src/ui/` — Material Design 3 theme tokens (`theme.rs`), reusable controls (`components.rs`), and application UI (`mod.rs`).
 - `src/tray.rs` — Event-driven system tray controller and Win32 window visibility management.
 - `src/single_instance.rs` — Named Mutex + Named Event single-instance guard.

@@ -5,6 +5,7 @@
 
 # Packaged Windows installer & binaries
 /dist
+/_backups
 *.exe
 
 # Environment & secrets

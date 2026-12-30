@@ -30,6 +30,23 @@ impl Default for OutputTargetConfig {
     }
 }
 
+/// Karıştırıcı sekmesindeki uygulama sıralama modu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MixerSortMode {
+    #[default]
+    Default,
+    Alphabetical,
+    MostUsed,
+    RecentlyUsed,
+}
+
+/// Uygulama bazlı hafif yerel kullanım istatistiği (Sık / Son Kullanılanlar sıralaması için).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AppUsageStats {
+    pub use_count: u64,
+    pub last_used_secs: u64,
+}
+
 /// Uygulama genel ayarları.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -50,6 +67,12 @@ pub struct AppConfig {
     /// Arayüz dili (Türkçe / English).
     #[serde(default)]
     pub language: Language,
+    /// Karıştırıcı uygulama sıralama tercihi.
+    #[serde(default)]
+    pub mixer_sort_mode: MixerSortMode,
+    /// Uygulama bazlı kullanım sıklığı ve son kullanım zamanı.
+    #[serde(default)]
+    pub mixer_app_stats: HashMap<String, AppUsageStats>,
 }
 
 impl Default for AppConfig {
@@ -62,6 +85,8 @@ impl Default for AppConfig {
             launch_with_windows: false,
             theme_mode: ThemeMode::Dark,
             language: Language::Tr,
+            mixer_sort_mode: MixerSortMode::Default,
+            mixer_app_stats: HashMap::new(),
         }
     }
 }

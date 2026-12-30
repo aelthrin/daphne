@@ -7,7 +7,8 @@ use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::Media::Audio::{
-    eConsole, eRender, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+    eCapture, eConsole, eRender, EDataFlow, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+    DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
@@ -101,21 +102,21 @@ pub fn get_device_by_id(
     }
 }
 
-/// Sistemdeki tüm aktif ses çıkış cihazlarını listeler (varsayılan cihaz en üstte).
-pub fn list_output_devices() -> Result<Vec<AudioDeviceInfo>> {
+/// Belirtilen akış yönündeki (`eRender` veya `eCapture`) tüm aktif Windows ses cihazlarını listeler.
+pub fn list_devices_by_flow(flow: EDataFlow) -> Result<Vec<AudioDeviceInfo>> {
     let _com = ComGuard::init_multithreaded()?;
     let enumerator = create_enumerator()?;
 
     let default_id = unsafe {
         enumerator
-            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .GetDefaultAudioEndpoint(flow, eConsole)
             .ok()
             .and_then(|dev| get_device_id(&dev).ok())
     };
 
     let collection = unsafe {
         enumerator
-            .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
+            .EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)
             .context("Ses cihazları listelenemedi")?
     };
 
@@ -143,6 +144,16 @@ pub fn list_output_devices() -> Result<Vec<AudioDeviceInfo>> {
     });
 
     Ok(devices)
+}
+
+/// Sistemdeki tüm aktif ses çıkış (oynatma) cihazlarını listeler (varsayılan cihaz en üstte).
+pub fn list_output_devices() -> Result<Vec<AudioDeviceInfo>> {
+    list_devices_by_flow(eRender)
+}
+
+/// Sistemdeki tüm aktif ses giriş (mikrofon/kayıt) cihazlarını listeler (varsayılan cihaz en üstte).
+pub fn list_input_devices() -> Result<Vec<AudioDeviceInfo>> {
+    list_devices_by_flow(eCapture)
 }
 
 #[cfg(test)]
