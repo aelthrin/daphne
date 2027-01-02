@@ -1173,10 +1173,9 @@ mod tests {
     fn test_wasapi_session_enumeration() {
         let _com = ComGuard::init_multithreaded().expect("COM init should succeed");
         let enumerator = create_enumerator().expect("MMDeviceEnumerator should succeed");
-        let device = unsafe {
-            enumerator
-                .GetDefaultAudioEndpoint(eRender, eConsole)
-                .expect("Default render device should exist")
+        let Ok(device) = (unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }) else {
+            // Headless CI ortamlarında aktif ses çıkış cihazı bulunmayabilir.
+            return;
         };
         let mgr: IAudioSessionManager2 = unsafe {
             device
