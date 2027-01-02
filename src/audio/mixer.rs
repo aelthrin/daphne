@@ -1136,14 +1136,14 @@ unsafe fn hicon_to_mixer_icon(hicon: HICON) -> Option<MixerIcon> {
     }
 
     let mut any_alpha = false;
-    for px in pixels.chunks_exact_mut(4) {
+    for px in pixels.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
         if px[3] != 0 {
             any_alpha = true;
         }
     }
     if !any_alpha {
-        for px in pixels.chunks_exact_mut(4) {
+        for px in pixels.as_chunks_mut::<4>().0 {
             if px[0] != 0 || px[1] != 0 || px[2] != 0 {
                 px[3] = 255;
             }

@@ -6,18 +6,25 @@ pub mod theme;
 
 use crate::audio::devices::list_output_devices;
 use crate::audio::engine::AudioEngine;
-use crate::audio::mixer::MixerService;
+use crate::audio::mixer::{MixerService, MixerSessionInfo};
 use crate::audio::{AudioDeviceInfo, TargetControl, TargetStatus};
-use crate::config::{AppConfig, MixerSortMode, OutputTargetConfig};
-use crate::i18n::{format_active_header, strings, Language, Strings};
+use crate::config::{
+    AppConfig, AppUsageStats, HotkeyBinding, MixerSortMode, HOTKEY_MOD_ALT,
+    HOTKEY_MOD_CONTROL, HOTKEY_MOD_SHIFT, HOTKEY_MOD_WIN,
+};
+use crate::hotkey::GlobalHotkeyManager;
+use crate::i18n::{
+    format_active_header, format_hotkey_conflict, strings, Language, Strings,
+};
 use crate::single_instance::SingleInstanceGuard;
 use crate::startup;
 use crate::tray::{
-    find_main_hwnd, trim_process_memory, TrayController, ACTION_QUIT, ACTION_SHOW,
-    ACTION_TOGGLE_ROUTING,
+    find_main_hwnd, is_window_foreground_and_visible, trim_process_memory,
+    win32_show_and_focus_window, TrayController, ACTION_QUIT, ACTION_SHOW, ACTION_TOGGLE_ROUTING,
 };
 use crate::ui::components::{
-    md3_card_frame, md3_chip, md3_daphne_emblem, md3_filled_button, md3_nav_item,
+    md3_card_frame, md3_chip, md3_daphne_emblem, md3_eye_icon_button, md3_eye_off_icon_button,
+    md3_favorite_icon_button, md3_filled_button, md3_fixed_width_chip, md3_nav_item,
     md3_outlined_button, md3_reset_button, md3_row_action_button, md3_switch, md3_tonal_button,
     md3_value_badge, md3_vu_meter,
 };
@@ -26,9 +33,13 @@ use eframe::egui::{
     self, Align, Frame, Layout, Margin, RichText, ScrollArea, Stroke, ViewportCommand,
 };
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const HOTKEY_ACTION_NONE: u8 = 0;
+const HOTKEY_ACTION_SHOW_MIXER: u8 = 1;
+const HOTKEY_ACTION_HIDE: u8 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
@@ -64,6 +75,9 @@ impl DelayUiState {
 
 /// Sınırda basılı tutarak aralığı genişletme süresi: 1000 ms (1 saniye).
 const EDGE_HOLD_DURATION_SECS: f32 = 1.0;
+
+/// Kısayol kayıt modunu Esc ile iptal etmek için gereken kesintisiz basılı tutma süresi: 2000 ms.
+const ESC_HOLD_CANCEL_SECS: f32 = 2.0;
 
 /// Geniş / tam ekran pencerelerde içeriğin dağılmasını önleyen dengeli maksimum genişlik.
 const MAX_CONTENT_WIDTH: f32 = 780.0;
@@ -274,7 +288,7 @@ fn draw_mixer_fallback_icon(ui: &mut egui::Ui, c: &Md3Colors, is_system: bool, t
     }
 }
 
-/// Ayarlar sekmesindeki aç/kapa satırları için sade yardımcı.
+/// Ayarlar sekmesindeki aç/kapa satırları için çakışmasız (sağ genişlik rezerveli + wrap) yardımcı.
 fn render_setting_toggle_row(
     ui: &mut egui::Ui,
     c: &Md3Colors,
@@ -283,19 +297,36 @@ fn render_setting_toggle_row(
     value: &mut bool,
 ) -> bool {
     let mut changed = false;
+    let total_w = ui.available_width();
+    let right_w = 46.0_f32;
+    let gap = 16.0_f32;
+    let left_w = (total_w - right_w - gap).max(120.0);
+
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(
-                RichText::new(title)
-                    .size(Md3Type::BODY_MEDIUM)
-                    .color(c.on_surface),
-            );
-            ui.label(
-                RichText::new(description)
-                    .size(Md3Type::BODY_SMALL)
-                    .color(c.on_surface_variant),
-            );
-        });
+        ui.allocate_ui_with_layout(
+            egui::Vec2::new(left_w, 0.0),
+            Layout::top_down(Align::LEFT),
+            |ui| {
+                ui.set_max_width(left_w);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(title)
+                            .size(Md3Type::BODY_MEDIUM)
+                            .color(c.on_surface),
+                    )
+                    .wrap(),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(description)
+                            .size(Md3Type::BODY_SMALL)
+                            .color(c.on_surface_variant),
+                    )
+                    .wrap(),
+                );
+            },
+        );
+        ui.add_space(gap);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if md3_switch(ui, c, value, true) {
                 changed = true;
@@ -305,10 +336,265 @@ fn render_setting_toggle_row(
     changed
 }
 
-/// Ses seviyesi barı için üstel yumuşatma (hızlı yükseliş, yumuşak ve kademeli düşüş).
+/// Karıştırıcı oturumlarını tüm sıralama modlarında tutarlı hiyerarşiyle sıralar:
+/// 1. Sistem Sesleri (en üstte sabit)
+/// 2. Favori uygulamalar (kendi içinde aktif sıralama moduna göre)
+/// 3. Diğer görünür uygulamalar (aktif sıralama moduna göre)
+fn sort_mixer_sessions(
+    sessions: &mut [MixerSessionInfo],
+    sort_mode: MixerSortMode,
+    stats: &HashMap<String, AppUsageStats>,
+    favorites: &HashSet<String>,
+) {
+    sessions.sort_by(|a, b| {
+        let fa = !a.is_system_sounds && favorites.contains(&a.key);
+        let fb = !b.is_system_sounds && favorites.contains(&b.key);
+        b.is_system_sounds
+            .cmp(&a.is_system_sounds)
+            .then_with(|| fb.cmp(&fa))
+            .then_with(|| {
+                let sa = stats.get(&a.key);
+                let sb = stats.get(&b.key);
+                let la = sa.map(|x| x.last_used_secs).unwrap_or(0);
+                let lb = sb.map(|x| x.last_used_secs).unwrap_or(0);
+                let ca = sa.map(|x| x.use_count).unwrap_or(0);
+                let cb = sb.map(|x| x.use_count).unwrap_or(0);
+                let name_cmp = || {
+                    a.display_name
+                        .to_lowercase()
+                        .cmp(&b.display_name.to_lowercase())
+                };
+                match sort_mode {
+                    MixerSortMode::Default => b
+                        .is_playing
+                        .cmp(&a.is_playing)
+                        .then_with(|| lb.cmp(&la))
+                        .then_with(|| cb.cmp(&ca))
+                        .then_with(name_cmp),
+                    MixerSortMode::Alphabetical => name_cmp(),
+                    MixerSortMode::MostUsed => cb
+                        .cmp(&ca)
+                        .then_with(|| lb.cmp(&la))
+                        .then_with(name_cmp),
+                    MixerSortMode::RecentlyUsed => lb
+                        .cmp(&la)
+                        .then_with(|| cb.cmp(&ca))
+                        .then_with(name_cmp),
+                }
+            })
+    });
+}
+
+/// Win32 + egui değiştirici tuş durumlarını `RegisterHotKey` bitmask'ine çevirir (Win tuşu dahil).
+fn capture_current_modifiers(egui_mods: egui::Modifiers) -> u32 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    };
+    let mut mask = 0u32;
+    unsafe {
+        if egui_mods.ctrl || (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 {
+            mask |= HOTKEY_MOD_CONTROL;
+        }
+        if egui_mods.alt || (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 {
+            mask |= HOTKEY_MOD_ALT;
+        }
+        if egui_mods.shift || (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 {
+            mask |= HOTKEY_MOD_SHIFT;
+        }
+        if (GetAsyncKeyState(VK_LWIN.0 as i32) as u16 & 0x8000) != 0
+            || (GetAsyncKeyState(VK_RWIN.0 as i32) as u16 & 0x8000) != 0
+        {
+            mask |= HOTKEY_MOD_WIN;
+        }
+    }
+    mask
+}
+
+/// `egui::Key` değerini Win32 Virtual-Key koduna dönüştürür (sadece geçerli ana tuşlar).
+fn egui_key_to_vk(key: egui::Key) -> Option<u32> {
+    use egui::Key;
+    let vk = match key {
+        Key::A => 0x41,
+        Key::B => 0x42,
+        Key::C => 0x43,
+        Key::D => 0x44,
+        Key::E => 0x45,
+        Key::F => 0x46,
+        Key::G => 0x47,
+        Key::H => 0x48,
+        Key::I => 0x49,
+        Key::J => 0x4A,
+        Key::K => 0x4B,
+        Key::L => 0x4C,
+        Key::M => 0x4D,
+        Key::N => 0x4E,
+        Key::O => 0x4F,
+        Key::P => 0x50,
+        Key::Q => 0x51,
+        Key::R => 0x52,
+        Key::S => 0x53,
+        Key::T => 0x54,
+        Key::U => 0x55,
+        Key::V => 0x56,
+        Key::W => 0x57,
+        Key::X => 0x58,
+        Key::Y => 0x59,
+        Key::Z => 0x5A,
+        Key::Num0 => 0x30,
+        Key::Num1 => 0x31,
+        Key::Num2 => 0x32,
+        Key::Num3 => 0x33,
+        Key::Num4 => 0x34,
+        Key::Num5 => 0x35,
+        Key::Num6 => 0x36,
+        Key::Num7 => 0x37,
+        Key::Num8 => 0x38,
+        Key::Num9 => 0x39,
+        Key::F1 => 0x70,
+        Key::F2 => 0x71,
+        Key::F3 => 0x72,
+        Key::F4 => 0x73,
+        Key::F5 => 0x74,
+        Key::F6 => 0x75,
+        Key::F7 => 0x76,
+        Key::F8 => 0x77,
+        Key::F9 => 0x78,
+        Key::F10 => 0x79,
+        Key::F11 => 0x7A,
+        Key::F12 => 0x7B,
+        Key::F13 => 0x7C,
+        Key::F14 => 0x7D,
+        Key::F15 => 0x7E,
+        Key::F16 => 0x7F,
+        Key::F17 => 0x80,
+        Key::F18 => 0x81,
+        Key::F19 => 0x82,
+        Key::F20 => 0x83,
+        Key::Space => 0x20,
+        Key::Tab => 0x09,
+        Key::Enter => 0x0D,
+        Key::Backspace => 0x08,
+        Key::Insert => 0x2D,
+        Key::Delete => 0x2E,
+        Key::Home => 0x24,
+        Key::End => 0x23,
+        Key::PageUp => 0x21,
+        Key::PageDown => 0x22,
+        Key::ArrowLeft => 0x25,
+        Key::ArrowUp => 0x26,
+        Key::ArrowRight => 0x27,
+        Key::ArrowDown => 0x28,
+        Key::Semicolon => 0xBA,
+        Key::Equals | Key::Plus => 0xBB,
+        Key::Comma => 0xBC,
+        Key::Minus => 0xBD,
+        Key::Period => 0xBE,
+        Key::Slash => 0xBF,
+        Key::Backtick => 0xC0,
+        Key::OpenBracket => 0xDB,
+        Key::Backslash => 0xDC,
+        Key::CloseBracket => 0xDD,
+        Key::Quote => 0xDE,
+        _ => return None,
+    };
+    Some(vk)
+}
+
+fn format_hotkey_option_label(binding: HotkeyBinding, s: &Strings) -> String {
+    if binding == HotkeyBinding::ctrl_shift_d() {
+        format!(
+            "{} ({})",
+            binding.display_label(),
+            s.global_hotkey_recommended_tag
+        )
+    } else if binding.is_preset() {
+        binding.display_label()
+    } else {
+        format!(
+            "{} ({})",
+            s.global_hotkey_custom_prefix,
+            binding.display_label()
+        )
+    }
+}
+
+/// Kısayol özelleştirme / kayıt iptal butonu (28px yükseklik, kesilmez genişlik, Esc 2sn soldan sağa dolum animasyonlu).
+fn draw_hotkey_custom_button(
+    ui: &mut egui::Ui,
+    c: &Md3Colors,
+    label: &str,
+    recording: bool,
+    esc_progress: f32,
+    min_width: f32,
+) -> egui::Response {
+    let font_id = egui::FontId::proportional(Md3Type::LABEL_LARGE);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font_id.clone(), c.primary);
+    let desired_w = (galley.size().x + 28.0).max(min_width);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::Vec2::new(desired_w, 28.0), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let rounding = egui::Rounding::same(crate::ui::theme::Md3Shape::PILL);
+        let hovered = response.hovered();
+        let pressed = response.is_pointer_button_down_on();
+
+        if recording {
+            let base_bg = crate::ui::theme::interactive_fill(
+                c.primary_container,
+                c.on_primary_container,
+                hovered,
+                pressed,
+            );
+            p.rect_filled(rect, rounding, base_bg);
+
+            let prog = esc_progress.clamp(0.0, 1.0);
+            if prog > 0.005 {
+                let clip = egui::Rect::from_min_max(
+                    rect.min,
+                    egui::Pos2::new(rect.min.x + rect.width() * prog, rect.max.y),
+                );
+                p.with_clip_rect(clip).rect_filled(rect, rounding, c.primary);
+            }
+
+            p.rect_stroke(rect, rounding, Stroke::new(1.2_f32, c.primary));
+            let fg = if prog >= 0.55 {
+                c.on_primary
+            } else {
+                c.on_primary_container
+            };
+            p.text(rect.center(), egui::Align2::CENTER_CENTER, label, font_id, fg);
+        } else {
+            let fill = if pressed {
+                egui::Color32::from_rgba_unmultiplied(c.primary.r(), c.primary.g(), c.primary.b(), 31)
+            } else if hovered {
+                egui::Color32::from_rgba_unmultiplied(c.primary.r(), c.primary.g(), c.primary.b(), 20)
+            } else {
+                egui::Color32::TRANSPARENT
+            };
+            p.rect_filled(rect, rounding, fill);
+            p.rect_stroke(rect, rounding, Stroke::new(1.0_f32, c.outline));
+            p.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                label,
+                font_id,
+                c.primary,
+            );
+        }
+    }
+
+    response
+}
+
+/// Ses seviyesi barı için frame-rate bağımsız üstel yumuşatma
+/// (ani sıçramaları hafifçe sönümler, inişleri akıcı ve göz yormayan hızda yavaşlatır).
 fn smooth_meter(current: f32, target: f32, dt: f32) -> f32 {
     let dt = dt.clamp(0.001, 0.1);
-    let rate = if target > current { 18.0 } else { 4.2 };
+    let rate = if target > current { 7.5 } else { 1.9 };
     let alpha = 1.0 - (-dt * rate).exp();
     let next = current + (target - current) * alpha;
     if next < 0.002 && target < 0.002 {
@@ -330,12 +616,24 @@ pub struct DaphneApp {
     mixer_order_cache: Vec<String>,
     mixer_sort_lock_until: Option<Instant>,
     mixer_force_resort: bool,
+    hidden_mixer_section_expanded: bool,
+    editing_mixer_vol_key: Option<String>,
+    editing_mixer_vol_buf: String,
+    editing_mixer_vol_needs_focus: bool,
     controls: HashMap<String, Arc<TargetControl>>,
     delay_ui: HashMap<String, DelayUiState>,
     display_source_peak: f32,
     display_target_peaks: HashMap<String, f32>,
+    throttled_source_pct: u32,
+    throttled_target_pcts: HashMap<String, u32>,
+    last_vu_pct_update: Instant,
     last_frame_at: Instant,
     tray: Option<TrayController>,
+    hotkey: GlobalHotkeyManager,
+    recording_hotkey: bool,
+    esc_hold_since: Option<Instant>,
+    pending_hotkey_action: Arc<AtomicU8>,
+    hwnd_raw: Arc<AtomicIsize>,
     _instance_guard: Option<SingleInstanceGuard>,
     is_visible: Arc<AtomicBool>,
     force_quit: Arc<AtomicBool>,
@@ -370,6 +668,8 @@ impl DaphneApp {
         let is_visible = Arc::new(AtomicBool::new(true));
         let force_quit = Arc::new(AtomicBool::new(false));
         let mixer_ui_active = Arc::new(AtomicBool::new(false));
+        let pending_hotkey_action = Arc::new(AtomicU8::new(HOTKEY_ACTION_NONE));
+        let hwnd_raw = Arc::new(AtomicIsize::new(0));
         let mixer = MixerService::new(cc.egui_ctx.clone(), Arc::clone(&mixer_ui_active));
         let tray = TrayController::new(
             cc.egui_ctx.clone(),
@@ -377,6 +677,36 @@ impl DaphneApp {
             Arc::clone(&force_quit),
             config.language,
         );
+
+        let hotkey = {
+            let hwnd_ref = Arc::clone(&hwnd_raw);
+            let visible_ref = Arc::clone(&is_visible);
+            let action_ref = Arc::clone(&pending_hotkey_action);
+            let ctx_ref = cc.egui_ctx.clone();
+            GlobalHotkeyManager::new(
+                config.global_hotkey_enabled,
+                config.global_hotkey_binding,
+                move || {
+                let cached = hwnd_ref.load(Ordering::Relaxed);
+                let hwnd = if cached != 0 {
+                    cached
+                } else {
+                    find_main_hwnd()
+                };
+                if visible_ref.load(Ordering::Relaxed) && is_window_foreground_and_visible(hwnd) {
+                    action_ref.store(HOTKEY_ACTION_HIDE, Ordering::SeqCst);
+                    ctx_ref.request_repaint();
+                } else {
+                    visible_ref.store(true, Ordering::SeqCst);
+                    action_ref.store(HOTKEY_ACTION_SHOW_MIXER, Ordering::SeqCst);
+                    win32_show_and_focus_window(hwnd);
+                    ctx_ref.send_viewport_cmd(ViewportCommand::Minimized(false));
+                    ctx_ref.send_viewport_cmd(ViewportCommand::Visible(true));
+                    ctx_ref.send_viewport_cmd(ViewportCommand::Focus);
+                    ctx_ref.request_repaint();
+                }
+            })
+        };
 
         // İkinci örnek sinyali geldiğinde tepsideki "Pencereyi Göster" akışını tetikle.
         if let Some(t) = &tray {
@@ -407,12 +737,24 @@ impl DaphneApp {
             mixer_order_cache: Vec::new(),
             mixer_sort_lock_until: None,
             mixer_force_resort: false,
+            hidden_mixer_section_expanded: false,
+            editing_mixer_vol_key: None,
+            editing_mixer_vol_buf: String::new(),
+            editing_mixer_vol_needs_focus: false,
             controls: HashMap::new(),
             delay_ui: HashMap::new(),
             display_source_peak: 0.0,
             display_target_peaks: HashMap::new(),
+            throttled_source_pct: 0,
+            throttled_target_pcts: HashMap::new(),
+            last_vu_pct_update: now,
             last_frame_at: now,
             tray,
+            hotkey,
+            recording_hotkey: false,
+            esc_hold_since: None,
+            pending_hotkey_action,
+            hwnd_raw,
             _instance_guard: Some(instance_guard),
             is_visible,
             force_quit,
@@ -452,7 +794,7 @@ impl DaphneApp {
                         .config
                         .targets
                         .entry(dev.id.clone())
-                        .or_insert_with(OutputTargetConfig::default);
+                        .or_default();
                     self.controls.entry(dev.id.clone()).or_insert_with(|| {
                         TargetControl::new(cfg.volume, cfg.muted, cfg.delay_ms)
                     });
@@ -460,6 +802,8 @@ impl DaphneApp {
                 // Bağlantısı kesilmiş eski cihazların arayüz önbelleklerini temizle (bellek büyümesini önle).
                 let devices = &self.devices;
                 self.display_target_peaks
+                    .retain(|id, _| devices.iter().any(|d| &d.id == id));
+                self.throttled_target_pcts
                     .retain(|id, _| devices.iter().any(|d| &d.id == id));
                 self.delay_ui
                     .retain(|id, _| devices.iter().any(|d| &d.id == id));
@@ -559,6 +903,7 @@ impl DaphneApp {
             tray.set_force_quit();
         }
         self.stop_routing();
+        self.hotkey.stop();
         self.config.save();
         // Sistem tepsisi ikonunu ve tek örnek handle'larını anında temizle.
         self.tray = None;
@@ -589,6 +934,33 @@ impl DaphneApp {
         }
     }
 
+    fn handle_hotkey_action(&mut self, ctx: &egui::Context) {
+        let action = self
+            .pending_hotkey_action
+            .swap(HOTKEY_ACTION_NONE, Ordering::SeqCst);
+        match action {
+            HOTKEY_ACTION_SHOW_MIXER => {
+                self.is_visible.store(true, Ordering::SeqCst);
+                self.active_tab = NavTab::Mixer;
+                self.mixer.refresh();
+                self.mixer.wake();
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
+            HOTKEY_ACTION_HIDE => {
+                if let Some(tray) = &self.tray {
+                    tray.hide_window();
+                } else {
+                    self.is_visible.store(false, Ordering::SeqCst);
+                    let hwnd = self.hwnd_raw.load(Ordering::Relaxed);
+                    crate::tray::win32_minimize_window(hwnd);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn update_smoothed_meters(&mut self, dt: f32) -> bool {
         let raw_src = self.engine.source_peak();
         self.display_source_peak = smooth_meter(self.display_source_peak, raw_src, dt);
@@ -602,7 +974,91 @@ impl DaphneApp {
                 any_nonzero = true;
             }
         }
+
+        // Sayısal yüzde metnini ~250 ms aralıkla güncelle (VU çubuğu akıcı kalır, sayı göz yormaz).
+        if self.last_vu_pct_update.elapsed() >= Duration::from_millis(250) {
+            self.last_vu_pct_update = Instant::now();
+            self.throttled_source_pct = (self.display_source_peak * 100.0).round().clamp(0.0, 100.0) as u32;
+            for (id, &peak) in &self.display_target_peaks {
+                let pct = (peak * 100.0).round().clamp(0.0, 100.0) as u32;
+                self.throttled_target_pcts.insert(id.clone(), pct);
+            }
+        }
+
         any_nonzero
+    }
+
+    fn cancel_hotkey_recording(&mut self) {
+        self.esc_hold_since = None;
+        if self.recording_hotkey {
+            self.recording_hotkey = false;
+            self.hotkey.set_enabled(self.config.global_hotkey_enabled);
+        }
+    }
+
+    fn esc_cancel_progress(&self) -> f32 {
+        if !self.recording_hotkey {
+            return 0.0;
+        }
+        self.esc_hold_since
+            .map(|since| (since.elapsed().as_secs_f32() / ESC_HOLD_CANCEL_SECS).clamp(0.0, 1.0))
+            .unwrap_or(0.0)
+    }
+
+    fn poll_hotkey_recording(&mut self, ctx: &egui::Context) {
+        if !self.recording_hotkey {
+            self.esc_hold_since = None;
+            return;
+        }
+
+        // Esc 2 saniye (2000 ms) kesintisiz basılı tutulduğunda kayıt modunu iptal et;
+        // bırakılırsa ilerlemeyi sıfırla. Yalnızca Esc basılıyken animasyon repaint'i iste.
+        let esc_down = ctx.input(|i| i.key_down(egui::Key::Escape));
+        if esc_down {
+            let since = *self.esc_hold_since.get_or_insert_with(Instant::now);
+            if since.elapsed().as_secs_f32() >= ESC_HOLD_CANCEL_SECS {
+                self.cancel_hotkey_recording();
+                return;
+            }
+            ctx.request_repaint_after(Duration::from_millis(16));
+        } else {
+            self.esc_hold_since = None;
+        }
+
+        let mut captured: Option<HotkeyBinding> = None;
+
+        ctx.input(|i| {
+            for event in &i.events {
+                if let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                {
+                    if *key == egui::Key::Escape {
+                        continue;
+                    }
+                    if let Some(vk) = egui_key_to_vk(*key) {
+                        let mods = capture_current_modifiers(*modifiers);
+                        let candidate = HotkeyBinding::new(mods, vk);
+                        if candidate.is_valid() {
+                            captured = Some(candidate);
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        if let Some(binding) = captured {
+            self.config.global_hotkey_binding = binding;
+            self.config_dirty = true;
+            self.recording_hotkey = false;
+            self.esc_hold_since = None;
+            self.hotkey.set_binding(binding);
+            self.hotkey.set_enabled(self.config.global_hotkey_enabled);
+        }
     }
 
     fn render_routing_tab(
@@ -625,12 +1081,13 @@ impl DaphneApp {
                         .color(c.on_surface),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let pct = (self.display_source_peak * 100.0).round() as u32;
-                    md3_chip(
+                    let pct = self.throttled_source_pct;
+                    md3_fixed_width_chip(
                         ui,
                         c.surface_container_high,
                         c.on_surface_variant,
-                        &format!("{} %{pct}", s.input_level),
+                        &format!("{} %{:>3}", s.input_level, pct),
+                        126.0,
                     );
                 });
             });
@@ -736,7 +1193,7 @@ impl DaphneApp {
                         .config
                         .targets
                         .entry(dev.id.clone())
-                        .or_insert_with(OutputTargetConfig::default);
+                        .or_default();
 
                     let ctrl = self.controls.entry(dev.id.clone()).or_insert_with(|| {
                         TargetControl::new(
@@ -1026,17 +1483,109 @@ impl DaphneApp {
         self.config_dirty = true;
     }
 
+    /// Karıştırıcı `%` rozeti: çift tıklanınca aynı boyutta (54x28) satır içi sayısal giriş kutusuna dönüşür.
+    /// `Enter` veya odak kaybıyla `0..=100` arası değeri döndürür; `Esc` ile iptal eder.
+    fn render_editable_mixer_pct_badge(
+        &mut self,
+        ui: &mut egui::Ui,
+        c: &Md3Colors,
+        target_key: &str,
+        current_pct: i32,
+    ) -> Option<i32> {
+        let is_editing = self.editing_mixer_vol_key.as_deref() == Some(target_key);
+        if is_editing {
+            self.mixer_sort_lock_until = Some(Instant::now() + Duration::from_millis(1200));
+
+            let edit_id = ui.make_persistent_id(format!("mixer_vol_edit_{target_key}"));
+            let text_edit = egui::TextEdit::singleline(&mut self.editing_mixer_vol_buf)
+                .id(edit_id)
+                .horizontal_align(Align::Center)
+                .vertical_align(Align::Center)
+                .char_limit(3)
+                .desired_width(54.0)
+                .font(egui::FontId::proportional(Md3Type::LABEL_MEDIUM));
+            let resp = ui.add_sized([54.0, 28.0], text_edit);
+
+            // Yalnızca ASCII rakam girişini kabul et.
+            self.editing_mixer_vol_buf.retain(|ch| ch.is_ascii_digit());
+
+            let just_focused = self.editing_mixer_vol_needs_focus;
+            if just_focused {
+                resp.request_focus();
+                if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), resp.id) {
+                    let len = self.editing_mixer_vol_buf.chars().count();
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(len),
+                    )));
+                    state.store(ui.ctx(), resp.id);
+                }
+                self.editing_mixer_vol_needs_focus = false;
+            }
+
+            let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+            if esc_pressed {
+                self.editing_mixer_vol_key = None;
+                self.editing_mixer_vol_buf.clear();
+                return None;
+            }
+            if enter_pressed || (!just_focused && resp.lost_focus()) {
+                let parsed = self
+                    .editing_mixer_vol_buf
+                    .trim()
+                    .parse::<i32>()
+                    .ok()
+                    .map(|v| v.clamp(0, 100));
+                self.editing_mixer_vol_key = None;
+                self.editing_mixer_vol_buf.clear();
+                return parsed;
+            }
+            return None;
+        }
+
+        let badge_resp = md3_value_badge(ui, c, &format!("{current_pct}%"), 54.0, false, None);
+        if badge_resp.double_clicked() {
+            self.editing_mixer_vol_key = Some(target_key.to_string());
+            self.editing_mixer_vol_buf = current_pct.to_string();
+            self.editing_mixer_vol_needs_focus = true;
+            self.mixer_sort_lock_until = Some(Instant::now() + Duration::from_millis(1200));
+        }
+        None
+    }
+
     fn render_mixer_tab(&mut self, ui: &mut egui::Ui, c: &Md3Colors, s: &Strings) {
         let sys = self.mixer.system_state();
-        let mut sessions = self.mixer.sessions();
+        let all_sessions = self.mixer.sessions();
 
-        // Kapanan uygulamaların eski doku ve açılır kart durumlarını temizle.
+        // Gizli uygulamaların görünen adı güncellendiyse saklı adı senkronize et.
+        for sess in &all_sessions {
+            if !sess.is_system_sounds {
+                if let Some(stored_name) = self.config.mixer_hidden_apps.get_mut(&sess.key) {
+                    if *stored_name != sess.display_name {
+                        *stored_name = sess.display_name.clone();
+                        self.config_dirty = true;
+                    }
+                }
+            }
+        }
+
+        // Gizlenen uygulamaları ana Karıştırıcı listesinden filtrele (Sistem Sesleri hariç).
+        let mut sessions: Vec<_> = all_sessions
+            .into_iter()
+            .filter(|sess| {
+                sess.is_system_sounds || !self.config.mixer_hidden_apps.contains_key(&sess.key)
+            })
+            .collect();
+
+        // Kapanan veya gizlenen uygulamaların eski doku ve açılır kart durumlarını temizle.
         self.mixer_icons
             .retain(|k, _| sessions.iter().any(|sess| &sess.key == k));
         self.expanded_mixer_apps
             .retain(|k| sessions.iter().any(|sess| &sess.key == k));
 
-        // Yeni ses çalmaya başlayan uygulamaları Sık/Son Kullanılanlar istatistiğine işle.
+        // Yeni ses çalmaya başlayan görünür uygulamaları Sık/Son Kullanılanlar istatistiğine işle.
         let mut now_playing: HashSet<String> = HashSet::new();
         for sess in &sessions {
             if !sess.is_system_sounds && sess.is_playing {
@@ -1049,46 +1598,21 @@ impl DaphneApp {
         let any_playing = sessions.iter().any(|s| s.is_playing);
         self.prev_playing_apps = now_playing;
 
-        // Yalnızca Karıştırıcı görünür ve aktif ses çalan uygulama varken ~22 FPS dalga animasyonu çiz.
+        // Yalnızca Karıştırıcı görünür ve aktif ses çalan görünür uygulama varken ~22 FPS dalga animasyonu çiz.
         if any_playing {
             ui.ctx().request_repaint_after(Duration::from_millis(45));
         }
 
-        // Seçili sıralama moduna göre sırala (Sistem Sesleri her zaman en üstte sabit).
-        let sort_mode = self.config.mixer_sort_mode;
-        let stats = &self.config.mixer_app_stats;
-        sessions.sort_by(|a, b| {
-            b.is_system_sounds.cmp(&a.is_system_sounds).then_with(|| {
-                let sa = stats.get(&a.key);
-                let sb = stats.get(&b.key);
-                let la = sa.map(|x| x.last_used_secs).unwrap_or(0);
-                let lb = sb.map(|x| x.last_used_secs).unwrap_or(0);
-                let ca = sa.map(|x| x.use_count).unwrap_or(0);
-                let cb = sb.map(|x| x.use_count).unwrap_or(0);
-                let name_cmp = || {
-                    a.display_name
-                        .to_lowercase()
-                        .cmp(&b.display_name.to_lowercase())
-                };
-                match sort_mode {
-                    MixerSortMode::Default => b
-                        .is_playing
-                        .cmp(&a.is_playing)
-                        .then_with(|| lb.cmp(&la))
-                        .then_with(|| cb.cmp(&ca))
-                        .then_with(name_cmp),
-                    MixerSortMode::Alphabetical => name_cmp(),
-                    MixerSortMode::MostUsed => cb
-                        .cmp(&ca)
-                        .then_with(|| lb.cmp(&la))
-                        .then_with(name_cmp),
-                    MixerSortMode::RecentlyUsed => lb
-                        .cmp(&la)
-                        .then_with(|| cb.cmp(&ca))
-                        .then_with(name_cmp),
-                }
-            })
-        });
+        // Seçili sıralama moduna göre sırala:
+        // 1. Sistem Sesleri (en üstte sabit)
+        // 2. Favori uygulamalar (kendi içinde aktif sıralama moduna göre)
+        // 3. Diğer görünür uygulamalar (aktif sıralama moduna göre)
+        sort_mixer_sessions(
+            &mut sessions,
+            self.config.mixer_sort_mode,
+            &self.config.mixer_app_stats,
+            &self.config.mixer_favorite_apps,
+        );
 
         // UX koruması: Kullanıcı slider sürüklerken veya bir kartın cihaz menüsü açıkken
         // listenin aniden yer değiştirmesini önle (sıralama kilidi / histerezis).
@@ -1105,8 +1629,10 @@ impl DaphneApp {
         } else {
             false
         };
-        let sort_locked =
-            !self.mixer_force_resort && (lock_active || !self.expanded_mixer_apps.is_empty());
+        let sort_locked = !self.mixer_force_resort
+            && (lock_active
+                || !self.expanded_mixer_apps.is_empty()
+                || self.editing_mixer_vol_key.is_some());
         self.mixer_force_resort = false;
 
         if sort_locked && !self.mixer_order_cache.is_empty() {
@@ -1160,7 +1686,11 @@ impl DaphneApp {
                             self.mixer.set_master_volume(master_pct as f32 / 100.0);
                         }
 
-                        md3_value_badge(ui, c, &format!("{master_pct}%"), 54.0, false, None);
+                        if let Some(new_pct) =
+                            self.render_editable_mixer_pct_badge(ui, c, "__master__", master_pct)
+                        {
+                            self.mixer.set_master_volume(new_pct as f32 / 100.0);
+                        }
 
                         let (mute_label, mute_bg, mute_fg) = if sys.master_muted {
                             (s.muted, c.error_container, c.on_error_container)
@@ -1255,63 +1785,84 @@ impl DaphneApp {
 
                 ui.add_space(Md3Space::LG);
 
-                // --- 2. Alt Bölüm: Uygulama Sesleri + Sağda Sıralama Menüsü ---
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(s.mixer_title)
-                                .size(Md3Type::TITLE_SMALL)
-                                .strong()
-                                .color(c.on_surface),
-                        );
-                        ui.label(
-                            RichText::new(s.mixer_subtitle)
-                                .size(Md3Type::BODY_SMALL)
-                                .color(c.on_surface_variant),
-                        );
-                    });
+                // --- 2. Alt Bölüm: Uygulama Sesleri + Sağda Sıralama Menüsü (çakışmasız rezerve genişlik) ---
+                {
+                    let total_w = ui.available_width();
+                    let sort_w = 206.0_f32.min((total_w * 0.45).max(152.0));
+                    let gap = 14.0_f32;
+                    let left_w = (total_w - sort_w - gap).max(120.0);
 
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let sort_label = match self.config.mixer_sort_mode {
-                            MixerSortMode::Default => s.mixer_sort_default,
-                            MixerSortMode::Alphabetical => s.mixer_sort_az,
-                            MixerSortMode::MostUsed => s.mixer_sort_most_used,
-                            MixerSortMode::RecentlyUsed => s.mixer_sort_recently_used,
-                        };
-                        let sort_button_text = format!("{}: {}", s.mixer_sort_prefix, sort_label);
-                        let prev_sort = self.config.mixer_sort_mode;
-                        egui::ComboBox::from_id_salt("mixer_sort_combo")
-                            .width(205.0)
-                            .selected_text(sort_button_text)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.config.mixer_sort_mode,
-                                    MixerSortMode::Default,
-                                    s.mixer_sort_default,
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::Vec2::new(left_w, 0.0),
+                            Layout::top_down(Align::LEFT),
+                            |ui| {
+                                ui.set_max_width(left_w);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(s.mixer_title)
+                                            .size(Md3Type::TITLE_SMALL)
+                                            .strong()
+                                            .color(c.on_surface),
+                                    )
+                                    .wrap(),
                                 );
-                                ui.selectable_value(
-                                    &mut self.config.mixer_sort_mode,
-                                    MixerSortMode::Alphabetical,
-                                    s.mixer_sort_az,
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(s.mixer_subtitle)
+                                            .size(Md3Type::BODY_SMALL)
+                                            .color(c.on_surface_variant),
+                                    )
+                                    .wrap(),
                                 );
-                                ui.selectable_value(
-                                    &mut self.config.mixer_sort_mode,
-                                    MixerSortMode::MostUsed,
-                                    s.mixer_sort_most_used,
-                                );
-                                ui.selectable_value(
-                                    &mut self.config.mixer_sort_mode,
-                                    MixerSortMode::RecentlyUsed,
-                                    s.mixer_sort_recently_used,
-                                );
-                            });
-                        if self.config.mixer_sort_mode != prev_sort {
-                            self.config_dirty = true;
-                            self.mixer_sort_lock_until = None;
-                            self.mixer_force_resort = true;
-                        }
+                            },
+                        );
+
+                        ui.add_space(gap);
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let sort_label = match self.config.mixer_sort_mode {
+                                MixerSortMode::Default => s.mixer_sort_default,
+                                MixerSortMode::Alphabetical => s.mixer_sort_az,
+                                MixerSortMode::MostUsed => s.mixer_sort_most_used,
+                                MixerSortMode::RecentlyUsed => s.mixer_sort_recently_used,
+                            };
+                            let sort_button_text =
+                                format!("{}: {}", s.mixer_sort_prefix, sort_label);
+                            let prev_sort = self.config.mixer_sort_mode;
+                            egui::ComboBox::from_id_salt("mixer_sort_combo")
+                                .width(sort_w)
+                                .selected_text(sort_button_text)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.config.mixer_sort_mode,
+                                        MixerSortMode::Default,
+                                        s.mixer_sort_default,
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.config.mixer_sort_mode,
+                                        MixerSortMode::Alphabetical,
+                                        s.mixer_sort_az,
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.config.mixer_sort_mode,
+                                        MixerSortMode::MostUsed,
+                                        s.mixer_sort_most_used,
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.config.mixer_sort_mode,
+                                        MixerSortMode::RecentlyUsed,
+                                        s.mixer_sort_recently_used,
+                                    );
+                                });
+                            if self.config.mixer_sort_mode != prev_sort {
+                                self.config_dirty = true;
+                                self.mixer_sort_lock_until = None;
+                                self.mixer_force_resort = true;
+                            }
+                        });
                     });
-                });
+                }
                 ui.add_space(Md3Space::SM);
 
                 if sessions.is_empty() {
@@ -1326,8 +1877,10 @@ impl DaphneApp {
                             );
                         },
                     );
-                    return;
                 }
+
+                let mut pending_favorite_toggle: Option<String> = None;
+                let mut pending_hide_app: Option<(String, String)> = None;
 
                 for sess in sessions {
                     let title = if sess.is_system_sounds {
@@ -1364,8 +1917,13 @@ impl DaphneApp {
                             let mut chevron_hovered = false;
                             let mut chevron_pill_rect: Option<egui::Rect> = None;
 
-                            // Üst satır: İkon + Ad + Aktif ses ikonu + Genişletilmiş sağ chevron tıklama alanı
+                            // Üst satır (Dropdown yalnızca bu üst/sol başlık alanından tetiklenir):
+                            // İkon + Uygulama Adı + Aktif ses dalgası ikonu + Genişletilmiş chevron tıklama alanı
+                            let mut header_hovered = false;
                             ui.horizontal(|ui| {
+                                let header_start_x = ui.cursor().min.x;
+                                let header_top_y = ui.cursor().min.y;
+
                                 if let Some(tid) = texture_id {
                                     ui.image(egui::load::SizedTexture::new(
                                         tid,
@@ -1375,14 +1933,37 @@ impl DaphneApp {
                                     draw_mixer_fallback_icon(ui, c, sess.is_system_sounds, &title);
                                 }
                                 ui.add_space(Md3Space::XS);
-                                ui.label(
+                                let title_resp = ui.label(
                                     RichText::new(&title)
                                         .size(Md3Type::TITLE_SMALL)
                                         .strong()
                                         .color(c.on_surface),
                                 );
+                                let header_left_end_x = title_resp.rect.max.x;
 
-                                // Aktif ses çıkışı üreten uygulamada adın hemen sağında minimal ses dalgası ikonu
+                                // Sol başlık (ikon + uygulama adı) da dropdown'ı açıp kapatabilir.
+                                if can_expand {
+                                    let left_click_rect = egui::Rect::from_min_max(
+                                        egui::Pos2::new(header_start_x, header_top_y),
+                                        egui::Pos2::new(header_left_end_x, header_top_y + 26.0),
+                                    );
+                                    let left_resp = ui
+                                        .interact(
+                                            left_click_rect,
+                                            ui.make_persistent_id(format!(
+                                                "mixer_hdr_click_{}",
+                                                sess.key
+                                            )),
+                                            egui::Sense::click(),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    header_hovered = left_resp.hovered();
+                                    if left_resp.clicked() {
+                                        toggle_expand = true;
+                                    }
+                                }
+
+                                // Aktif ses çıkışı üreten uygulamada adın hemen sağında minimal ses dalgası ikonu (~140 ms tooltip)
                                 if sess.is_playing {
                                     ui.add_space(Md3Space::XS);
                                     draw_playing_wave_icon(
@@ -1394,17 +1975,9 @@ impl DaphneApp {
                                 }
 
                                 if can_expand {
-                                    let strip_hover_id = ui.make_persistent_id(format!(
-                                        "mixer_strip_hover_{}",
-                                        sess.key
-                                    ));
-                                    let strip_hovered = ui
-                                        .ctx()
-                                        .data(|d| d.get_temp::<bool>(strip_hover_id))
-                                        .unwrap_or(false);
                                     let (chev_resp, pill_rect) =
-                                        draw_wide_chevron_area(ui, c, is_expanded, strip_hovered);
-                                    chevron_hovered = chev_resp.hovered();
+                                        draw_wide_chevron_area(ui, c, is_expanded, header_hovered);
+                                    chevron_hovered = chev_resp.hovered() || header_hovered;
                                     chevron_pill_rect = Some(pill_rect);
                                     if chev_resp.clicked() {
                                         toggle_expand = true;
@@ -1414,28 +1987,49 @@ impl DaphneApp {
 
                             ui.add_space(Md3Space::SM);
 
-                            // Ses satırı: Slider (0..=100) -> 100% rozeti -> Sustur -> (sağ boşluk genişletme şeridi)
-                            let mut strip_hovered_now = false;
+                            // Ses satırı (28px eşit yükseklik; sağ blok sağa yaslı, slider kalan alanı doldurur).
+                            // Bu satırdaki hiçbir kontrol dropdown'ı tetiklemez.
                             ui.horizontal(|ui| {
+                                let row_w = ui.available_width();
+                                let item_gap = ui.spacing().item_spacing.x;
+                                let right_block_w = if sess.is_system_sounds {
+                                    54.0 + item_gap + 68.0
+                                } else {
+                                    54.0 + item_gap + 68.0 + item_gap + 28.0 + item_gap + 28.0
+                                };
+                                let slider_w = (row_w - right_block_w - item_gap).max(88.0);
+
                                 let mut vol_pct = (sess.volume * 100.0).round() as i32;
-                                let slider = egui::Slider::new(&mut vol_pct, 0..=100)
-                                    .show_value(false)
-                                    .clamping(egui::SliderClamping::Always);
-                                let slider_resp = ui.add(slider);
-                                if slider_resp.dragged() || slider_resp.has_focus() {
+                                ui.scope(|ui| {
+                                    ui.spacing_mut().slider_width = slider_w;
+                                    let slider = egui::Slider::new(&mut vol_pct, 0..=100)
+                                        .show_value(false)
+                                        .clamping(egui::SliderClamping::Always);
+                                    let slider_resp = ui.add(slider);
+                                    if slider_resp.dragged() || slider_resp.has_focus() {
+                                        self.mixer_sort_lock_until =
+                                            Some(Instant::now() + Duration::from_millis(1200));
+                                    }
+                                    if slider_resp.changed() {
+                                        self.mixer_sort_lock_until =
+                                            Some(Instant::now() + Duration::from_millis(1200));
+                                        self.mixer.set_volume(&sess.key, vol_pct as f32 / 100.0);
+                                        if !sess.is_system_sounds {
+                                            self.record_app_usage(&sess.key);
+                                        }
+                                    }
+                                });
+
+                                if let Some(new_pct) =
+                                    self.render_editable_mixer_pct_badge(ui, c, &sess.key, vol_pct)
+                                {
                                     self.mixer_sort_lock_until =
                                         Some(Instant::now() + Duration::from_millis(1200));
-                                }
-                                if slider_resp.changed() {
-                                    self.mixer_sort_lock_until =
-                                        Some(Instant::now() + Duration::from_millis(1200));
-                                    self.mixer.set_volume(&sess.key, vol_pct as f32 / 100.0);
+                                    self.mixer.set_volume(&sess.key, new_pct as f32 / 100.0);
                                     if !sess.is_system_sounds {
                                         self.record_app_usage(&sess.key);
                                     }
                                 }
-
-                                md3_value_badge(ui, c, &format!("{vol_pct}%"), 54.0, false, None);
 
                                 let (mute_label, mute_bg, mute_fg) = if sess.muted {
                                     (s.muted, c.error_container, c.on_error_container)
@@ -1453,43 +2047,60 @@ impl DaphneApp {
                                     }
                                 }
 
-                                // Sustur butonunun sağındaki boş bölgeyi de tıklanabilir genişletme alanı yap (slider/butonla çakışmaz)
-                                if can_expand {
-                                    let rem_w = ui.available_width();
-                                    let strip_hover_id = ui.make_persistent_id(format!(
-                                        "mixer_strip_hover_{}",
-                                        sess.key
-                                    ));
-                                    if rem_w > 12.0 {
-                                        let (_, strip_resp) = ui.allocate_exact_size(
-                                            egui::Vec2::new(rem_w, 28.0),
-                                            egui::Sense::click(),
-                                        );
-                                        let strip_resp = strip_resp
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                        strip_hovered_now = strip_resp.hovered();
-                                        ui.ctx().data_mut(|d| {
-                                            d.insert_temp(strip_hover_id, strip_hovered_now);
-                                        });
-                                        if strip_resp.clicked() {
-                                            toggle_expand = true;
-                                        }
-                                    } else {
-                                        ui.ctx().data_mut(|d| {
-                                            d.insert_temp(strip_hover_id, false);
-                                        });
+                                // Normal uygulama kartlarında Favori (yıldız) ve Gizle (eye-off) ikonları (sağa hizalı, 28px)
+                                if !sess.is_system_sounds {
+                                    let is_fav = self.config.mixer_favorite_apps.contains(&sess.key);
+                                    let fav_resp = md3_favorite_icon_button(ui, c, is_fav);
+                                    show_delayed_anchored_tooltip(
+                                        ui.ctx(),
+                                        c,
+                                        ui.make_persistent_id(format!("fav_tip_{}", sess.key)),
+                                        fav_resp.hovered(),
+                                        0.55,
+                                        egui::Pos2::new(
+                                            fav_resp.rect.center().x,
+                                            fav_resp.rect.min.y - 6.0,
+                                        ),
+                                        egui::Align2::CENTER_BOTTOM,
+                                        if is_fav {
+                                            s.mixer_favorite_remove_tooltip
+                                        } else {
+                                            s.mixer_favorite_add_tooltip
+                                        },
+                                    );
+                                    if fav_resp.clicked() {
+                                        pending_favorite_toggle = Some(sess.key.clone());
+                                    }
+
+                                    let hide_resp = md3_eye_off_icon_button(ui, c);
+                                    show_delayed_anchored_tooltip(
+                                        ui.ctx(),
+                                        c,
+                                        ui.make_persistent_id(format!("hide_tip_{}", sess.key)),
+                                        hide_resp.hovered(),
+                                        0.55,
+                                        egui::Pos2::new(
+                                            hide_resp.rect.center().x,
+                                            hide_resp.rect.min.y - 6.0,
+                                        ),
+                                        egui::Align2::CENTER_BOTTOM,
+                                        s.mixer_hide_tooltip,
+                                    );
+                                    if hide_resp.clicked() {
+                                        pending_hide_app =
+                                            Some((sess.key.clone(), sess.display_name.clone()));
                                     }
                                 }
                             });
 
-                            // Genişlet/daralt tooltip'i: slider/%100/Sustur üzerine asla binmez,
+                            // Genişlet/daralt tooltip'i: kontrollere binmez,
                             // sağdaki v ikonunun hemen üstüne ~580 ms doğal gecikmeyle hizalanır.
                             if let Some(pill_rect) = chevron_pill_rect {
                                 show_delayed_anchored_tooltip(
                                     ui.ctx(),
                                     c,
                                     ui.make_persistent_id(format!("chevron_tip_{}", sess.key)),
-                                    (chevron_hovered || strip_hovered_now) && !toggle_expand,
+                                    chevron_hovered && !toggle_expand,
                                     0.58,
                                     egui::Pos2::new(pill_rect.max.x, pill_rect.min.y - 6.0),
                                     egui::Align2::RIGHT_BOTTOM,
@@ -1605,6 +2216,120 @@ impl DaphneApp {
                     );
 
                     ui.add_space(Md3Space::SM);
+                }
+
+                if let Some(key) = pending_favorite_toggle {
+                    self.config.toggle_favorite_app(&key);
+                    self.config_dirty = true;
+                }
+                if let Some((key, name)) = pending_hide_app {
+                    self.config.hide_app(&key, &name);
+                    self.expanded_mixer_apps.remove(&key);
+                    self.config_dirty = true;
+                }
+
+                // --- 3. Alt Bölüm: Gizlenen Uygulamalar (varsayılan kapalı, yalnızca gizli uygulama varsa görünür) ---
+                if self.config.mixer_hidden_apps.is_empty() {
+                    self.hidden_mixer_section_expanded = false;
+                } else {
+                    ui.add_space(Md3Space::SM);
+                    let hidden_count = self.config.mixer_hidden_apps.len();
+                    let mut unhide_key: Option<String> = None;
+
+                    md3_card_frame(c.surface_container_low, Some(c.outline_variant)).show(
+                        ui,
+                        |ui| {
+                            ui.set_min_width(ui.available_width());
+                            let mut toggle_hidden = false;
+
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} ({hidden_count})",
+                                        s.mixer_hidden_section_title
+                                    ))
+                                    .size(Md3Type::TITLE_SMALL)
+                                    .strong()
+                                    .color(c.on_surface_variant),
+                                );
+                                let (chev_resp, _) = draw_wide_chevron_area(
+                                    ui,
+                                    c,
+                                    self.hidden_mixer_section_expanded,
+                                    false,
+                                );
+                                if chev_resp.clicked() {
+                                    toggle_hidden = true;
+                                }
+                            });
+
+                            if toggle_hidden {
+                                self.hidden_mixer_section_expanded =
+                                    !self.hidden_mixer_section_expanded;
+                            }
+
+                            if self.hidden_mixer_section_expanded {
+                                ui.add_space(Md3Space::SM);
+                                ui.separator();
+                                ui.add_space(Md3Space::SM);
+
+                                let mut hidden_list: Vec<(String, String)> = self
+                                    .config
+                                    .mixer_hidden_apps
+                                    .iter()
+                                    .map(|(k, v)| (k.clone(), v.clone()))
+                                    .collect();
+                                hidden_list.sort_by_key(|a| a.1.to_lowercase());
+
+                                for (idx, (key, name)) in hidden_list.into_iter().enumerate() {
+                                    if idx > 0 {
+                                        ui.add_space(Md3Space::XS);
+                                    }
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(&name)
+                                                .size(Md3Type::BODY_MEDIUM)
+                                                .color(c.on_surface),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                let show_resp = md3_eye_icon_button(ui, c);
+                                                show_delayed_anchored_tooltip(
+                                                    ui.ctx(),
+                                                    c,
+                                                    ui.make_persistent_id(format!(
+                                                        "unhide_mixer_tip_{key}"
+                                                    )),
+                                                    show_resp.hovered(),
+                                                    0.55,
+                                                    egui::Pos2::new(
+                                                        show_resp.rect.center().x,
+                                                        show_resp.rect.min.y - 6.0,
+                                                    ),
+                                                    egui::Align2::CENTER_BOTTOM,
+                                                    s.mixer_unhide_tooltip,
+                                                );
+                                                if show_resp.clicked() {
+                                                    unhide_key = Some(key);
+                                                }
+                                            },
+                                        );
+                                    });
+                                }
+                            }
+                        },
+                    );
+
+                    if let Some(key) = unhide_key {
+                        if self.config.unhide_app(&key) {
+                            self.config_dirty = true;
+                            self.mixer_force_resort = true;
+                            if self.config.mixer_hidden_apps.is_empty() {
+                                self.hidden_mixer_section_expanded = false;
+                            }
+                        }
+                    }
                 }
             });
     }
@@ -1735,10 +2460,19 @@ impl DaphneApp {
                     if render_setting_toggle_row(
                         ui,
                         c,
-                        s.auto_start_routing,
-                        s.auto_start_routing_desc,
-                        &mut self.config.auto_start_routing,
+                        s.launch_with_windows,
+                        s.launch_with_windows_desc,
+                        &mut self.config.launch_with_windows,
                     ) {
+                        let ok = startup::set_startup_enabled(self.config.launch_with_windows);
+                        if !ok {
+                            self.config.launch_with_windows = startup::is_startup_enabled();
+                        } else if self.config.launch_with_windows
+                            && !self.config.startup_auto_route_linked
+                        {
+                            self.config.auto_start_routing = true;
+                            self.config.startup_auto_route_linked = true;
+                        }
                         self.config_dirty = true;
                     }
 
@@ -1747,39 +2481,340 @@ impl DaphneApp {
                     if render_setting_toggle_row(
                         ui,
                         c,
-                        s.launch_with_windows,
-                        s.launch_with_windows_desc,
-                        &mut self.config.launch_with_windows,
+                        s.auto_start_routing,
+                        s.auto_start_routing_desc,
+                        &mut self.config.auto_start_routing,
                     ) {
-                        let ok = startup::set_startup_enabled(self.config.launch_with_windows);
-                        if !ok {
-                            self.config.launch_with_windows = startup::is_startup_enabled();
+                        if !self.config.auto_start_routing {
+                            self.config.startup_auto_route_linked = true;
                         }
                         self.config_dirty = true;
+                    }
+
+                    ui.add_space(Md3Space::MD);
+
+                    if render_setting_toggle_row(
+                        ui,
+                        c,
+                        s.global_hotkey,
+                        s.global_hotkey_desc,
+                        &mut self.config.global_hotkey_enabled,
+                    ) {
+                        self.recording_hotkey = false;
+                        self.esc_hold_since = None;
+                        self.hotkey.set_enabled(self.config.global_hotkey_enabled);
+                        self.config_dirty = true;
+                    }
+
+                    ui.add_space(Md3Space::SM);
+
+                    // Kısayol seçici dropdown + "Özelleştir" kayıt butonu (sabit 32px yükseklik; tam ekranda dikey genişlemez)
+                    ui.add_enabled_ui(self.config.global_hotkey_enabled, |ui| {
+                        let total_w = ui.available_width();
+                        let custom_btn_w = 108.0_f32;
+                        let combo_w = 236.0_f32.min((total_w * 0.48).max(176.0));
+                        let gap = 14.0_f32;
+                        let right_w = combo_w + 8.0 + custom_btn_w;
+                        let left_w = (total_w - right_w - gap).max(90.0);
+                        let esc_progress = self.esc_cancel_progress();
+
+                        ui.allocate_ui_with_layout(
+                            egui::Vec2::new(total_w, 32.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.allocate_ui_with_layout(
+                                    egui::Vec2::new(left_w, 32.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.set_max_width(left_w);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(s.global_hotkey_preset_label)
+                                                    .size(Md3Type::BODY_MEDIUM)
+                                                    .color(c.on_surface),
+                                            )
+                                            .wrap(),
+                                        );
+                                    },
+                                );
+
+                                ui.add_space(gap);
+
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let custom_clicked = draw_hotkey_custom_button(
+                                        ui,
+                                        c,
+                                        s.global_hotkey_custom_button,
+                                        self.recording_hotkey,
+                                        esc_progress,
+                                        custom_btn_w,
+                                    )
+                                    .clicked();
+                                    if custom_clicked {
+                                        if self.recording_hotkey {
+                                            self.cancel_hotkey_recording();
+                                        } else {
+                                            self.recording_hotkey = true;
+                                            self.esc_hold_since = None;
+                                            // Kayıt sırasında mevcut kısayolu geçici duraklat ki pencere gizlenmesin.
+                                            self.hotkey.set_enabled(false);
+                                        }
+                                    }
+
+                                    ui.add_space(8.0);
+
+                                    let current_binding = self.config.global_hotkey_binding;
+                                    let selected_text =
+                                        format_hotkey_option_label(current_binding, s);
+
+                                    let mut chosen = current_binding;
+                                    ui.scope(|ui| {
+                                        ui.spacing_mut().interact_size.y = 28.0;
+                                        egui::ComboBox::from_id_salt("global_hotkey_preset_combo")
+                                            .width(combo_w)
+                                            .selected_text(selected_text)
+                                            .show_ui(ui, |ui| {
+                                                for preset in HotkeyBinding::presets() {
+                                                    ui.selectable_value(
+                                                        &mut chosen,
+                                                        preset,
+                                                        format_hotkey_option_label(preset, s),
+                                                    );
+                                                }
+                                            });
+                                    });
+
+                                    if chosen != current_binding {
+                                        self.recording_hotkey = false;
+                                        self.esc_hold_since = None;
+                                        self.config.global_hotkey_binding = chosen;
+                                        self.config_dirty = true;
+                                        self.hotkey.set_binding(chosen);
+                                        self.hotkey.set_enabled(self.config.global_hotkey_enabled);
+                                    }
+                                });
+                            },
+                        );
+                    });
+
+                    if self.recording_hotkey {
+                        ui.add_space(Md3Space::SM);
+                        Frame::none()
+                            .fill(c.primary_container)
+                            .stroke(Stroke::new(1.0_f32, c.primary))
+                            .rounding(egui::Rounding::same(10.0))
+                            .inner_margin(Margin::symmetric(12.0, 8.0))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(s.global_hotkey_recording_hint)
+                                            .size(Md3Type::BODY_MEDIUM)
+                                            .strong()
+                                            .color(c.on_primary_container),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                        ui.add_space(Md3Space::XS);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(s.global_hotkey_custom_warning)
+                                    .size(Md3Type::BODY_SMALL)
+                                    .color(c.on_surface_variant),
+                            )
+                            .wrap(),
+                        );
+                    } else if self.config.global_hotkey_enabled && self.hotkey.has_conflict() {
+                        ui.add_space(Md3Space::XS);
+                        let conflict_msg = format_hotkey_conflict(
+                            self.config.language,
+                            &self.config.global_hotkey_binding.display_label(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(conflict_msg)
+                                    .size(Md3Type::BODY_SMALL)
+                                    .color(c.error),
+                            )
+                            .wrap(),
+                        );
                     }
                 });
 
                 ui.add_space(Md3Space::MD);
 
+                // --- Gizlenen Uygulamalar Kartı (yalnızca en az 1 gizli uygulama varsa görünür) ---
+                if !self.config.mixer_hidden_apps.is_empty() {
+                    let mut unhide_key: Option<String> = None;
+                    let mut unhide_all = false;
+
+                    md3_card_frame(c.surface_container_low, Some(c.outline_variant)).show(
+                        ui,
+                        |ui| {
+                            ui.set_min_width(ui.available_width());
+                            let total_w = ui.available_width();
+                            let right_w = 128.0_f32;
+                            let gap = 16.0_f32;
+                            let left_w = (total_w - right_w - gap).max(120.0);
+                            ui.horizontal(|ui| {
+                                ui.allocate_ui_with_layout(
+                                    egui::Vec2::new(left_w, 0.0),
+                                    Layout::top_down(Align::LEFT),
+                                    |ui| {
+                                        ui.set_max_width(left_w);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(s.settings_hidden_apps_title)
+                                                    .size(Md3Type::TITLE_MEDIUM)
+                                                    .strong()
+                                                    .color(c.on_surface),
+                                            )
+                                            .wrap(),
+                                        );
+                                        ui.add_space(Md3Space::XS);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(s.settings_hidden_apps_desc)
+                                                    .size(Md3Type::BODY_SMALL)
+                                                    .color(c.on_surface_variant),
+                                            )
+                                            .wrap(),
+                                        );
+                                    },
+                                );
+                                ui.add_space(gap);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if md3_outlined_button(
+                                        ui,
+                                        c,
+                                        s.settings_show_all_hidden,
+                                        32.0,
+                                        112.0,
+                                    )
+                                    .clicked()
+                                    {
+                                        unhide_all = true;
+                                    }
+                                });
+                            });
+
+                            ui.add_space(Md3Space::MD);
+                            ui.separator();
+                            ui.add_space(Md3Space::SM);
+
+                            let mut hidden_list: Vec<(String, String)> = self
+                                .config
+                                .mixer_hidden_apps
+                                .iter()
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect();
+                            hidden_list.sort_by_key(|a| a.1.to_lowercase());
+
+                            for (idx, (key, name)) in hidden_list.into_iter().enumerate() {
+                                if idx > 0 {
+                                    ui.add_space(Md3Space::XS);
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(&name)
+                                            .size(Md3Type::BODY_MEDIUM)
+                                            .color(c.on_surface),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let show_resp = md3_eye_icon_button(ui, c);
+                                        show_delayed_anchored_tooltip(
+                                            ui.ctx(),
+                                            c,
+                                            ui.make_persistent_id(format!(
+                                                "unhide_settings_tip_{key}"
+                                            )),
+                                            show_resp.hovered(),
+                                            0.55,
+                                            egui::Pos2::new(
+                                                show_resp.rect.center().x,
+                                                show_resp.rect.min.y - 6.0,
+                                            ),
+                                            egui::Align2::CENTER_BOTTOM,
+                                            s.mixer_unhide_tooltip,
+                                        );
+                                        if show_resp.clicked() {
+                                            unhide_key = Some(key);
+                                        }
+                                    });
+                                });
+                            }
+                        },
+                    );
+
+                    if unhide_all {
+                        if self.config.unhide_all_apps() {
+                            self.config_dirty = true;
+                            self.hidden_mixer_section_expanded = false;
+                            self.mixer_force_resort = true;
+                        }
+                    } else if let Some(key) = unhide_key {
+                        if self.config.unhide_app(&key) {
+                            self.config_dirty = true;
+                            self.mixer_force_resort = true;
+                            if self.config.mixer_hidden_apps.is_empty() {
+                                self.hidden_mixer_section_expanded = false;
+                            }
+                        }
+                    }
+
+                    ui.add_space(Md3Space::MD);
+                }
+
                 // --- Hakkında Kartı ---
                 md3_card_frame(c.surface_container_low, Some(c.outline_variant)).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
+                    let total_w = ui.available_width();
+                    let right_w = 132.0_f32;
+                    let gap = 16.0_f32;
+                    let left_w = (total_w - right_w - gap).max(120.0);
                     ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new("Daphne v0.3.0")
-                                    .size(Md3Type::TITLE_SMALL)
-                                    .strong()
-                                    .color(c.on_surface),
-                            );
-                            ui.label(
-                                RichText::new(s.subtitle)
-                                    .size(Md3Type::BODY_SMALL)
-                                    .color(c.on_surface_variant),
-                            );
-                        });
+                        ui.allocate_ui_with_layout(
+                            egui::Vec2::new(left_w, 0.0),
+                            Layout::top_down(Align::LEFT),
+                            |ui| {
+                                ui.set_max_width(left_w);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("Daphne v0.3.0")
+                                            .size(Md3Type::TITLE_SMALL)
+                                            .strong()
+                                            .color(c.on_surface),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(s.subtitle)
+                                            .size(Md3Type::BODY_SMALL)
+                                            .color(c.on_surface_variant),
+                                    )
+                                    .wrap(),
+                                );
+                            },
+                        );
+                        ui.add_space(gap);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if md3_tonal_button(ui, c, s.clean_memory, 116.0).clicked() {
+                            let clean_resp = md3_tonal_button(ui, c, s.clean_memory, 116.0);
+                            show_delayed_anchored_tooltip(
+                                ui.ctx(),
+                                c,
+                                ui.make_persistent_id("clean_memory_tip"),
+                                clean_resp.hovered(),
+                                0.55,
+                                egui::Pos2::new(
+                                    clean_resp.rect.max.x,
+                                    clean_resp.rect.min.y - 6.0,
+                                ),
+                                egui::Align2::RIGHT_BOTTOM,
+                                s.clean_memory_tooltip,
+                            );
+                            if clean_resp.clicked() {
                                 trim_process_memory();
                             }
                         });
@@ -1792,6 +2827,7 @@ impl DaphneApp {
 impl Drop for DaphneApp {
     fn drop(&mut self) {
         self.stop_routing();
+        self.hotkey.stop();
         self.config.save();
         self.tray = None;
         self._instance_guard = None;
@@ -1822,6 +2858,7 @@ impl eframe::App for DaphneApp {
         if !self.hwnd_captured {
             let hwnd = find_main_hwnd();
             if hwnd != 0 {
+                self.hwnd_raw.store(hwnd, Ordering::Relaxed);
                 if let Some(tray) = &self.tray {
                     tray.set_hwnd(hwnd);
                     if self.pending_startup_hide {
@@ -1846,6 +2883,7 @@ impl eframe::App for DaphneApp {
         if self.handle_tray_actions(ctx) {
             return;
         }
+        self.handle_hotkey_action(ctx);
 
         // Kapatma isteği: force_quit true ise tepsiye küçültmeyi kesinlikle atla ve temiz çık.
         let force_quit = self.force_quit.load(Ordering::SeqCst)
@@ -1888,7 +2926,22 @@ impl eframe::App for DaphneApp {
 
         // Pencere gizliyse 0 FPS / düşük kaynak tüketimi.
         if !visible {
+            self.cancel_hotkey_recording();
+            self.editing_mixer_vol_key = None;
+            self.editing_mixer_vol_buf.clear();
             return;
+        }
+
+        if self.active_tab != NavTab::Mixer && self.editing_mixer_vol_key.is_some() {
+            self.editing_mixer_vol_key = None;
+            self.editing_mixer_vol_buf.clear();
+        }
+
+        // Ayarlar sekmesinden çıkıldıysa aktif kısayol kaydını iptal et ve eski kısayolu geri yükle.
+        if self.active_tab != NavTab::Settings {
+            self.cancel_hotkey_recording();
+        } else if self.recording_hotkey {
+            self.poll_hotkey_recording(ctx);
         }
 
         // Yumuşatılmış VU metre değerlerini güncelle; ses akarken 30 FPS, sessizken 5 FPS, durunca 0 FPS.
@@ -2053,6 +3106,76 @@ impl eframe::App for DaphneApp {
         if self.config_dirty {
             self.config.save();
             self.config_dirty = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_session(key: &str, name: &str, is_system: bool, is_playing: bool) -> MixerSessionInfo {
+        MixerSessionInfo {
+            key: key.to_string(),
+            display_name: name.to_string(),
+            is_system_sounds: is_system,
+            volume: 1.0,
+            muted: false,
+            is_playing,
+            output_device_id: None,
+            input_device_id: None,
+            icon: None,
+        }
+    }
+
+    #[test]
+    fn sort_hierarchy_keeps_system_then_favorites_then_others_across_all_modes() {
+        let mut stats = HashMap::new();
+        stats.insert(
+            "exe:alpha.exe".to_string(),
+            AppUsageStats {
+                use_count: 100,
+                last_used_secs: 500,
+            },
+        );
+        stats.insert(
+            "exe:zeta.exe".to_string(),
+            AppUsageStats {
+                use_count: 1,
+                last_used_secs: 10,
+            },
+        );
+        stats.insert(
+            "exe:beta.exe".to_string(),
+            AppUsageStats {
+                use_count: 5,
+                last_used_secs: 50,
+            },
+        );
+
+        let mut favorites = HashSet::new();
+        favorites.insert("exe:zeta.exe".to_string());
+        favorites.insert("exe:beta.exe".to_string());
+
+        for mode in [
+            MixerSortMode::Default,
+            MixerSortMode::Alphabetical,
+            MixerSortMode::MostUsed,
+            MixerSortMode::RecentlyUsed,
+        ] {
+            let mut list = vec![
+                make_session("exe:alpha.exe", "Alpha", false, true),
+                make_session("exe:zeta.exe", "Zeta", false, false),
+                make_session("__system_sounds__", "System Sounds", true, false),
+                make_session("exe:beta.exe", "Beta", false, false),
+            ];
+
+            sort_mixer_sessions(&mut list, mode, &stats, &favorites);
+
+            assert_eq!(list[0].key, "__system_sounds__", "mode={mode:?}");
+            assert!(favorites.contains(&list[1].key), "mode={mode:?}");
+            assert!(favorites.contains(&list[2].key), "mode={mode:?}");
+            assert_eq!(list[3].key, "exe:alpha.exe", "mode={mode:?}");
         }
     }
 }

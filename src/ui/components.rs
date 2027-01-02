@@ -5,7 +5,7 @@ use crate::ui::theme::{
     interactive_fill, lerp_color, Md3Colors, Md3Shape, Md3Space, Md3Type,
 };
 use eframe::egui::{
-    Align2, Color32, FontId, Frame, Margin, Pos2, Rect, Response, RichText, Rounding, Sense,
+    self, Align2, Color32, FontId, Frame, Margin, Pos2, Rect, Response, RichText, Rounding, Sense,
     Stroke, Ui, Vec2,
 };
 
@@ -212,6 +212,23 @@ pub fn md3_chip(ui: &mut Ui, bg: Color32, fg: Color32, text: &str) {
         });
 }
 
+/// Sabit genişlikli MD3 Durum Rozeti (sayısal % değişimlerinde yanındaki elemanların titremesini önler).
+pub fn md3_fixed_width_chip(ui: &mut Ui, bg: Color32, fg: Color32, text: &str, width: f32) {
+    let desired = Vec2::new(width, 24.0);
+    let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.rect_filled(rect, Rounding::same(Md3Shape::PILL), bg);
+        p.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            text,
+            FontId::proportional(Md3Type::LABEL_MEDIUM),
+            fg,
+        );
+    }
+}
+
 /// MD3 VU Metre (SurfaceContainerHigh zemin üzerinde Primary -> Tertiary ton geçişi).
 pub fn md3_vu_meter(ui: &mut Ui, c: &Md3Colors, level: f32) {
     let desired = Vec2::new(ui.available_width(), 6.0);
@@ -299,7 +316,7 @@ pub fn md3_nav_item(ui: &mut Ui, c: &Md3Colors, label: &str, selected: bool, wid
 /// Ses ve gecikme satırlarındaki tüm değer kutuları ve butonlar için ortak standart yükseklik.
 pub const ROW_CONTROL_HEIGHT: f32 = 28.0;
 
-/// MD3 salt okunur anlık değer göstergesi (boost vurgusu ve 1 sn dolum animasyonu destekli).
+/// MD3 değer göstergesi (boost vurgusu, 1 sn dolum animasyonu ve çift tık algılama destekli).
 pub fn md3_value_badge(
     ui: &mut Ui,
     c: &Md3Colors,
@@ -307,10 +324,10 @@ pub fn md3_value_badge(
     min_width: f32,
     highlighted: bool,
     fill_progress: Option<f32>,
-) {
+) -> Response {
     let font_id = FontId::proportional(Md3Type::LABEL_MEDIUM);
     let desired = Vec2::new(min_width, ROW_CONTROL_HEIGHT);
-    let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
 
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
@@ -351,6 +368,8 @@ pub fn md3_value_badge(
         };
         p.text(rect.center(), Align2::CENTER_CENTER, text, font_id, fg);
     }
+
+    response
 }
 
 /// Satır içi kompakt nötr Sıfırla butonu (değer kutusu ve Sustur ile birebir aynı yükseklik ve tipografi).
@@ -466,4 +485,142 @@ pub fn md3_daphne_emblem(ui: &mut Ui, c: &Md3Colors, size: f32) {
         let r = Rect::from_center_size(Pos2::new(center.x + dx, center.y), Vec2::new(3.8, h));
         p.rect_filled(r, Rounding::same(Md3Shape::PILL), col);
     }
+}
+
+/// Satır içi 28x28 dairesel ikon butonu için ortak zemin ve etkileşim yardımcısı.
+fn icon_button_shell(ui: &mut Ui, c: &Md3Colors) -> (Rect, Response, Color32) {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::splat(ROW_CONTROL_HEIGHT), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let fill = if pressed {
+        Color32::from_rgba_unmultiplied(c.on_surface.r(), c.on_surface.g(), c.on_surface.b(), 31)
+    } else if hovered {
+        Color32::from_rgba_unmultiplied(c.on_surface.r(), c.on_surface.g(), c.on_surface.b(), 20)
+    } else {
+        Color32::TRANSPARENT
+    };
+    if ui.is_rect_visible(rect) && fill != Color32::TRANSPARENT {
+        ui.painter()
+            .rect_filled(rect, Rounding::same(ROW_CONTROL_HEIGHT * 0.5), fill);
+    }
+    (rect, response, fill)
+}
+
+/// Vektörel 5 köşeli yıldız ikonu (Favori: dolu Primary, Normal: çerçeveli).
+pub fn md3_favorite_icon_button(ui: &mut Ui, c: &Md3Colors, is_favorite: bool) -> Response {
+    let (rect, response, _) = icon_button_shell(ui, c);
+
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let center = rect.center();
+        let outer_r = 7.4_f32;
+        let inner_r = 3.2_f32;
+
+        let mut pts = Vec::with_capacity(10);
+        for i in 0..10 {
+            let angle = -std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::PI / 5.0;
+            let r = if i % 2 == 0 { outer_r } else { inner_r };
+            pts.push(Pos2::new(
+                center.x + angle.cos() * r,
+                center.y + angle.sin() * r,
+            ));
+        }
+
+        if is_favorite {
+            let fill_col = c.primary;
+            for k in 0..5 {
+                let outer = pts[k * 2];
+                let inner_next = pts[k * 2 + 1];
+                let inner_prev = pts[(k * 2 + 9) % 10];
+                p.add(egui::Shape::convex_polygon(
+                    vec![center, inner_prev, outer, inner_next],
+                    fill_col,
+                    Stroke::NONE,
+                ));
+            }
+        } else {
+            let stroke_col = if response.hovered() || response.is_pointer_button_down_on() {
+                c.on_surface
+            } else {
+                c.on_surface_variant
+            };
+            p.add(egui::Shape::closed_line(pts, Stroke::new(1.35_f32, stroke_col)));
+        }
+    }
+
+    response
+}
+
+/// Göz şeklinin üst ve alt yay noktalarını üretir (Light & Dark temada keskin vektörel çizim).
+fn eye_arc_points(center: Pos2, rx: f32, ry: f32) -> (Vec<Pos2>, Vec<Pos2>) {
+    const STEPS: usize = 12;
+    let mut upper = Vec::with_capacity(STEPS + 1);
+    let mut lower = Vec::with_capacity(STEPS + 1);
+    for i in 0..=STEPS {
+        let u = (i as f32 / STEPS as f32) * 2.0 - 1.0; // -1.0 .. 1.0
+        let x = center.x + u * rx;
+        let dy = (1.0 - u * u) * ry;
+        upper.push(Pos2::new(x, center.y - dy));
+        lower.push(Pos2::new(x, center.y + dy));
+    }
+    (upper, lower)
+}
+
+/// Vektörel "göz üstünde tek çapraz çizgi" (eye-off) gizleme ikonu butonu.
+pub fn md3_eye_off_icon_button(ui: &mut Ui, c: &Md3Colors) -> Response {
+    let (rect, response, hover_fill) = icon_button_shell(ui, c);
+
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let center = rect.center();
+        let fg = if response.hovered() || response.is_pointer_button_down_on() {
+            c.on_surface
+        } else {
+            c.on_surface_variant
+        };
+        let stroke = Stroke::new(1.35_f32, fg);
+
+        let (upper, lower) = eye_arc_points(center, 7.6, 4.5);
+        p.add(egui::Shape::line(upper, stroke));
+        p.add(egui::Shape::line(lower, stroke));
+        p.circle_stroke(center, 2.2, Stroke::new(1.25_f32, fg));
+
+        // Çapraz çizgiyi göz konturundan net ayırmak için zemin tonuyla ince alt boşluk + tek çapraz çizgi
+        let slash_from = Pos2::new(center.x - 6.6, center.y - 6.0);
+        let slash_to = Pos2::new(center.x + 6.6, center.y + 6.0);
+        let bg_halo = if hover_fill != Color32::TRANSPARENT {
+            c.surface_container_high
+        } else {
+            c.surface_container_low
+        };
+        p.line_segment([slash_from, slash_to], Stroke::new(3.0_f32, bg_halo));
+        p.line_segment([slash_from, slash_to], Stroke::new(1.55_f32, fg));
+    }
+
+    response
+}
+
+/// Vektörel "göz" (eye) geri gösterme ikonu butonu.
+pub fn md3_eye_icon_button(ui: &mut Ui, c: &Md3Colors) -> Response {
+    let (rect, response, _) = icon_button_shell(ui, c);
+
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let center = rect.center();
+        let fg = if response.hovered() || response.is_pointer_button_down_on() {
+            c.primary
+        } else {
+            c.on_surface_variant
+        };
+        let stroke = Stroke::new(1.35_f32, fg);
+
+        let (upper, lower) = eye_arc_points(center, 7.6, 4.5);
+        p.add(egui::Shape::line(upper, stroke));
+        p.add(egui::Shape::line(lower, stroke));
+        p.circle_filled(center, 2.3, fg);
+    }
+
+    response
 }

@@ -13,7 +13,9 @@ if (-not $version) {
 }
 
 # Remap local user profile and workspace paths so zero host filesystem paths are embedded in the binary.
-$env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=/u --remap-path-prefix=$repoRoot=/src"
+# Uses CARGO_ENCODED_RUSTFLAGS (0x1F separator) so paths containing spaces work cleanly.
+$sep = [char]0x1F
+$env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=/u${sep}--remap-path-prefix=$repoRoot=/src"
 
 Write-Host "Building Daphne v$version (clean path-remapped release)..."
 cargo build --release

@@ -27,7 +27,7 @@ pub fn downmix_to_stereo_f32(input: &[f32], channels: usize, out: &mut Vec<f32>)
                 let mut left = frame[0];
                 let mut right = frame[1];
                 if channels >= 3 {
-                    let center = frame[2] * 0.7071;
+                    let center = frame[2] * std::f32::consts::FRAC_1_SQRT_2;
                     left = (left + center).clamp(-1.0, 1.0);
                     right = (right + center).clamp(-1.0, 1.0);
                 }
@@ -131,7 +131,7 @@ impl StereoDelayLine {
         let delay_frames = (((self.sample_rate as u64 * delay_ms as u64) / 1000) as usize)
             .min(self.max_frames - 1);
 
-        for frame in stereo_samples.chunks_exact_mut(2) {
+        for frame in stereo_samples.as_chunks_mut::<2>().0 {
             let write_idx = self.write_pos * 2;
             self.buffer[write_idx] = frame[0];
             self.buffer[write_idx + 1] = frame[1];
@@ -167,8 +167,8 @@ mod tests {
         let mut out = Vec::new();
         downmix_to_stereo_f32(&input, 6, &mut out);
         assert_eq!(out.len(), 2);
-        assert!((out[0] - (0.2 + 0.2 * 0.7071)).abs() < 1e-4);
-        assert!((out[1] - (0.4 + 0.2 * 0.7071)).abs() < 1e-4);
+        assert!((out[0] - (0.2 + 0.2 * std::f32::consts::FRAC_1_SQRT_2)).abs() < 1e-4);
+        assert!((out[1] - (0.4 + 0.2 * std::f32::consts::FRAC_1_SQRT_2)).abs() < 1e-4);
     }
 
     #[test]

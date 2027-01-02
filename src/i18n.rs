@@ -41,6 +41,11 @@ pub struct Strings {
     pub mixer_sort_az: &'static str,
     pub mixer_sort_most_used: &'static str,
     pub mixer_sort_recently_used: &'static str,
+    pub mixer_favorite_add_tooltip: &'static str,
+    pub mixer_favorite_remove_tooltip: &'static str,
+    pub mixer_hide_tooltip: &'static str,
+    pub mixer_unhide_tooltip: &'static str,
+    pub mixer_hidden_section_title: &'static str,
 
     pub source_device: &'static str,
     pub input_level: &'static str,
@@ -85,7 +90,19 @@ pub struct Strings {
     pub auto_start_routing_desc: &'static str,
     pub launch_with_windows: &'static str,
     pub launch_with_windows_desc: &'static str,
+    pub global_hotkey: &'static str,
+    pub global_hotkey_desc: &'static str,
+    pub global_hotkey_preset_label: &'static str,
+    pub global_hotkey_recommended_tag: &'static str,
+    pub global_hotkey_custom_button: &'static str,
+    pub global_hotkey_custom_prefix: &'static str,
+    pub global_hotkey_recording_hint: &'static str,
+    pub global_hotkey_custom_warning: &'static str,
     pub clean_memory: &'static str,
+    pub clean_memory_tooltip: &'static str,
+    pub settings_hidden_apps_title: &'static str,
+    pub settings_hidden_apps_desc: &'static str,
+    pub settings_show_all_hidden: &'static str,
 
     pub tray_tooltip: &'static str,
     pub tray_show: &'static str,
@@ -124,6 +141,11 @@ pub const TR: Strings = Strings {
     mixer_sort_az: "A-Z",
     mixer_sort_most_used: "Sık Kullanılanlar",
     mixer_sort_recently_used: "Son Kullanılanlar",
+    mixer_favorite_add_tooltip: "Favorilere ekle",
+    mixer_favorite_remove_tooltip: "Favorilerden çıkar",
+    mixer_hide_tooltip: "Uygulamayı karıştırıcıdan gizle",
+    mixer_unhide_tooltip: "Karıştırıcıda tekrar göster",
+    mixer_hidden_section_title: "Gizlenen Uygulamalar",
 
     source_device: "Kaynak Cihaz",
     input_level: "Giriş",
@@ -168,7 +190,19 @@ pub const TR: Strings = Strings {
     auto_start_routing_desc: "Daphne açıldığında ses paylaşımını otomatik olarak başlatır.",
     launch_with_windows: "Windows ile başlat",
     launch_with_windows_desc: "Bilgisayar açıldığında Daphne otomatik olarak başlatılır.",
+    global_hotkey: "Karıştırıcı Kısayolu",
+    global_hotkey_desc: "Herhangi bir ekrandan Daphne Karıştırıcı sekmesini tek tuşla açıp tepsiye gizler.",
+    global_hotkey_preset_label: "Kısayol tuşu",
+    global_hotkey_recommended_tag: "Önerilen",
+    global_hotkey_custom_button: "Özelleştir",
+    global_hotkey_custom_prefix: "Özel",
+    global_hotkey_recording_hint: "Tuşlara basın... (İptal: Esc 2 sn basılı tut)",
+    global_hotkey_custom_warning: "Özel kısayollar Windows veya diğer uygulamaların kısayollarıyla çakışabilir.",
     clean_memory: "Belleği Temizle",
+    clean_memory_tooltip: "Kullanılmayan belleği Windows'a geri bırakarak RAM kullanımını anında düşürür.",
+    settings_hidden_apps_title: "Gizlenen Uygulamalar",
+    settings_hidden_apps_desc: "Karıştırıcı sekmesinde gizlediğiniz uygulamaları buradan tekrar görünür yapabilirsiniz.",
+    settings_show_all_hidden: "Tümünü Göster",
 
     tray_tooltip: "Daphne — Çoklu Çıkış Ses Yönlendirici",
     tray_show: "Pencereyi Göster",
@@ -207,6 +241,11 @@ pub const EN: Strings = Strings {
     mixer_sort_az: "A-Z",
     mixer_sort_most_used: "Most Used",
     mixer_sort_recently_used: "Recently Used",
+    mixer_favorite_add_tooltip: "Add to favorites",
+    mixer_favorite_remove_tooltip: "Remove from favorites",
+    mixer_hide_tooltip: "Hide app from mixer",
+    mixer_unhide_tooltip: "Show again in mixer",
+    mixer_hidden_section_title: "Hidden Apps",
 
     source_device: "Source Device",
     input_level: "Input",
@@ -251,7 +290,19 @@ pub const EN: Strings = Strings {
     auto_start_routing_desc: "Automatically start audio routing when Daphne opens.",
     launch_with_windows: "Launch with Windows",
     launch_with_windows_desc: "Automatically start Daphne when you sign in to Windows.",
+    global_hotkey: "Mixer Shortcut",
+    global_hotkey_desc: "Quickly toggle the Daphne Mixer tab from anywhere and minimize back to tray.",
+    global_hotkey_preset_label: "Shortcut key",
+    global_hotkey_recommended_tag: "Recommended",
+    global_hotkey_custom_button: "Customize",
+    global_hotkey_custom_prefix: "Custom",
+    global_hotkey_recording_hint: "Press keys... (Hold Esc 2s to cancel)",
+    global_hotkey_custom_warning: "Custom shortcuts may conflict with Windows or other apps.",
     clean_memory: "Free Memory",
+    clean_memory_tooltip: "Releases unused memory back to Windows to immediately reduce RAM usage.",
+    settings_hidden_apps_title: "Hidden Apps",
+    settings_hidden_apps_desc: "Restore applications you hid from the Mixer tab.",
+    settings_show_all_hidden: "Show All",
 
     tray_tooltip: "Daphne — Multi-Output Audio Router",
     tray_show: "Show Window",
@@ -273,5 +324,16 @@ pub fn format_active_header(lang: Language, sample_rate: u32, active_count: usiz
     match lang {
         Language::Tr => format!("Aktif • {sample_rate} Hz • {active_count} hedef"),
         Language::En => format!("Active • {sample_rate} Hz • {active_count} outputs"),
+    }
+}
+
+pub fn format_hotkey_conflict(lang: Language, shortcut_label: &str) -> String {
+    match lang {
+        Language::Tr => format!(
+            "{shortcut_label} başka bir uygulama tarafından kullanılıyor; kısayol kaydedilemedi."
+        ),
+        Language::En => format!(
+            "{shortcut_label} is already in use by another application; shortcut could not be registered."
+        ),
     }
 }

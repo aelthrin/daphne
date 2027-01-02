@@ -5,6 +5,7 @@
 
 mod audio;
 mod config;
+mod hotkey;
 mod i18n;
 mod single_instance;
 mod startup;

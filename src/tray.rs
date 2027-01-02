@@ -12,8 +12,8 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, PostMessageW, SetForegroundWindow, ShowWindow, SW_HIDE, SW_MINIMIZE, SW_RESTORE,
-    SW_SHOW, SW_SHOWNOACTIVATE, WM_CLOSE,
+    FindWindowW, GetForegroundWindow, IsIconic, IsWindowVisible, PostMessageW, SetForegroundWindow,
+    ShowWindow, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WM_CLOSE,
 };
 
 pub const WINDOW_TITLE: &str = "Daphne";
@@ -78,6 +78,24 @@ pub fn win32_show_and_focus_window(hwnd_raw: isize) {
             let _ = ShowWindow(hwnd, SW_RESTORE);
             let _ = SetForegroundWindow(hwnd);
         }
+    }
+}
+
+/// Pencerenin şu anda görünür, simge durumunda değil ve ön planda (odakta) olup olmadığını döndürür.
+pub fn is_window_foreground_and_visible(hwnd_raw: isize) -> bool {
+    let raw = if hwnd_raw != 0 {
+        hwnd_raw
+    } else {
+        find_main_hwnd()
+    };
+    if raw == 0 {
+        return false;
+    }
+    unsafe {
+        let hwnd = HWND(raw as *mut _);
+        IsWindowVisible(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+            && GetForegroundWindow() == hwnd
     }
 }
 
