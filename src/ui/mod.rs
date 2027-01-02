@@ -2781,7 +2781,7 @@ impl DaphneApp {
                                 ui.set_max_width(left_w);
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new("Daphne v0.3.0")
+                                        RichText::new(concat!("Daphne v", env!("CARGO_PKG_VERSION")))
                                             .size(Md3Type::TITLE_SMALL)
                                             .strong()
                                             .color(c.on_surface),

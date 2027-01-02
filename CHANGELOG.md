@@ -2,7 +2,7 @@
 
 All notable changes to **Daphne** are documented in this file.
 
-## [Unreleased]
+## [0.4.0]
 
 ### Added
 - **Volume Mixer — Favorites & Hiding:** Pin favorite applications below System Sounds across all sort modes, hide unwanted apps from the Mixer list, and restore them individually from the collapsible Hidden Apps section or from Settings (including **Show All**).

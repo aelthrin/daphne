@@ -24,8 +24,8 @@ Daphne captures playback from any Windows output device via **WASAPI Loopback** 
 
 Prebuilt Windows (x64) binaries are available on the [Releases](https://github.com/aelthrin/daphne/releases/latest) page:
 
-- **Windows Installer (`Daphne-Setup-0.3.0.exe`):** Recommended for most users. Includes Start Menu shortcut, optional Desktop shortcut, optional Windows startup entry, and a standard uninstaller.
-- **Portable ZIP (`Daphne-Portable-0.3.0-x64.zip`):** Extract and run `daphne.exe` directly without installation.
+- **Windows Installer (`Daphne-Setup-0.4.0.exe`):** Recommended for most users. Includes Start Menu shortcut, optional Desktop shortcut, optional Windows startup entry, and a standard uninstaller.
+- **Portable ZIP (`Daphne-Portable-0.4.0-x64.zip`):** Extract and run `daphne.exe` directly without installation.
 - **Checksums (`SHA256SUMS.txt`):** SHA-256 hashes for verifying downloaded binaries.
 
 ## Features
@@ -63,7 +63,7 @@ cargo test
 # Build optimized release binary (target\release\daphne.exe)
 cargo build --release
 
-# Package the Windows installer (optional -> dist\Daphne-Setup-0.3.0.exe)
+# Package the Windows installer (optional -> dist\Daphne-Setup-0.4.0.exe)
 ISCC.exe installer\daphne.iss
 ```
 
