@@ -90,9 +90,17 @@ ISCC.exe installer\daphne.iss
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines and SPDX header requirements.
 
-## Code Signing Policy
+## Code signing policy
 
-Daphne is an open-source, offline-only desktop utility with zero telemetry or network data collection. Releases are built reproducibly from this repository's source code via GitHub Actions and verified for zero local-path leaks. Code signing for official releases is planned through the [SignPath Foundation](https://signpath.org/) open-source signing program.
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+### Roles
+- **Authors:** [@aelthrin](https://github.com/aelthrin)
+- **Reviewers:** [@aelthrin](https://github.com/aelthrin)
+- **Approvers:** [@aelthrin](https://github.com/aelthrin)
+
+### Privacy
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
 
 ## License
 
