@@ -33,7 +33,8 @@ Prebuilt Windows (x64) binaries are available on the [Releases](https://github.c
 - **No virtual driver required:** Uses Windows Core Audio (WASAPI) shared loopback capture and event-driven render streams.
 - **Automatic format conversion:** Handles mixed sample rates and channel layouts across output devices via `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM`.
 - **Per-output controls:** Independent enable/disable toggle, volume (`0%–200%` with soft clipping), mute, mute-all, smoothed VU meters, and `0–3000 ms` delay compensation for wired/wireless sync.
-- **Built-in Volume Mixer:** Event-driven Windows Volume Mixer tab with master volume, default output/input device switching, per-app volume/mute, per-app output/input device routing, live active-audio indicators, and priority sorting.
+- **Built-in Volume Mixer:** Event-driven Windows Volume Mixer tab with master volume, default output/input device switching, per-app volume/mute, direct keyboard `%` volume entry (double-click any percentage badge), per-app output/input device routing, live active-audio indicators, priority sorting, favorites pinning, and app hiding/restoring.
+- **Customizable global shortcut:** Toggle the Mixer tab from anywhere and minimize back to the tray with zero background polling (`Ctrl + Shift + D` default, presets, or custom shortcut recording).
 - **Feedback loop protection:** Prevents routing a source device back into itself.
 - **Low background footprint:** Minimizes to the system tray with `0 FPS` UI sleep and working-set memory trimming while keeping audio routing active.
 - **Single instance & localization:** Enforces a single running instance via Windows Named Mutex/Event (focusing the existing window on relaunch) and includes English and Turkish UI translations with Light/Dark Material Design 3 themes.
