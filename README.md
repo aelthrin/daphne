@@ -24,9 +24,19 @@ Daphne captures playback from any Windows output device via **WASAPI Loopback** 
 
 Prebuilt Windows (x64) binaries are available on the [Releases](https://github.com/aelthrin/daphne/releases/latest) page:
 
-- **Windows Installer (`Daphne-Setup-0.4.0.exe`):** Recommended for most users. Includes Start Menu shortcut, optional Desktop shortcut, optional Windows startup entry, and a standard uninstaller.
-- **Portable ZIP (`Daphne-Portable-0.4.0-x64.zip`):** Extract and run `daphne.exe` directly without installation.
+- **Windows Installer (`Daphne-Setup-0.4.1.exe`):** Recommended for most users. Includes Start Menu shortcut, optional Desktop shortcut, optional Windows startup entry, and a standard uninstaller.
+- **Portable ZIP (`Daphne-Portable-0.4.1-x64.zip`):** Extract and run `daphne.exe` directly without installation.
 - **Checksums (`SHA256SUMS.txt`):** SHA-256 hashes for verifying downloaded binaries.
+
+### Install via WinGet
+
+Once published to the Windows Package Manager repository, you can install or upgrade Daphne with a single command:
+
+```powershell
+winget install aelthrin.Daphne
+```
+
+> **Windows SmartScreen Notice:** Daphne is a free, open-source application distributed without a paid code-signing certificate. On new releases, Windows Defender SmartScreen may display an *"Unrecognized app"* prompt. You can verify the download against `SHA256SUMS.txt` on the Releases page (or inspect/build the source yourself), then click **More info → Run anyway** to proceed.
 
 ## Features
 
@@ -64,7 +74,7 @@ cargo test
 # Build optimized release binary (target\release\daphne.exe)
 cargo build --release
 
-# Package the Windows installer (optional -> dist\Daphne-Setup-0.4.0.exe)
+# Package the Windows installer (optional -> dist\Daphne-Setup-0.4.1.exe)
 ISCC.exe installer\daphne.iss
 ```
 
@@ -79,6 +89,10 @@ ISCC.exe installer\daphne.iss
 ## Contributing
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines and SPDX header requirements.
+
+## Code Signing Policy
+
+Daphne is an open-source, offline-only desktop utility with zero telemetry or network data collection. Releases are built reproducibly from this repository's source code via GitHub Actions and verified for zero local-path leaks. Code signing for official releases is planned through the [SignPath Foundation](https://signpath.org/) open-source signing program.
 
 ## License
 

@@ -2,6 +2,15 @@
 
 All notable changes to **Daphne** are documented in this file.
 
+## [0.4.1]
+
+### Fixed
+- **Startup Auto-Route Sync:** When **Launch with Windows** is selected during installation, **Auto-start routing on launch** now activates automatically on first launch while still respecting manual opt-out afterwards.
+
+### Added
+- **WinGet Packaging (`packaging/winget/aelthrin.Daphne/`):** Validated WinGet v1.6.0 manifests (`en-US` and `tr-TR`) and automated SHA-256 updater integrated into `scripts/build-release.ps1`.
+- **CI & Code Signing Preparation:** Added GitHub Actions Windows release build workflow (`.github/workflows/build.yml`), SmartScreen guidance, and Code Signing Policy in `README.md`.
+
 ## [0.4.0]
 
 ### Added

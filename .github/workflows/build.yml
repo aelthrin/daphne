@@ -1,0 +1,77 @@
+# SPDX-FileCopyrightText: 2026 aelthrin
+# SPDX-License-Identifier: Apache-2.0
+
+name: Build Windows Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable (MSVC x64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Build release binary (path-remapped)
+        shell: pwsh
+        run: |
+          $sep = [char]0x1F
+          $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=/u${sep}--remap-path-prefix=$env:GITHUB_WORKSPACE=/src"
+          cargo build --release --locked
+
+      - name: Verify zero local path leaks in binary
+        shell: pwsh
+        run: |
+          $exeText = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes("target\release\daphne.exe"))
+          $leaks = [regex]::Matches($exeText, '(?i)Users[\\/][A-Za-z0-9_.-]+')
+          if ($leaks.Count -gt 0) {
+            throw "Found $($leaks.Count) local user-path string(s) inside daphne.exe!"
+          }
+          Write-Host "Privacy check passed: 0 local user-path strings."
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "installer\daphne.iss"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: daphne-windows-x64
+          path: |
+            target/release/daphne.exe
+            dist/Daphne-Setup-*.exe
+          if-no-files-found: error

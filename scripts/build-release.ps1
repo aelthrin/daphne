@@ -57,3 +57,10 @@ $hashes | Set-Content -Path (Join-Path $repoRoot "dist\SHA256SUMS.txt") -Encodin
 
 Write-Host "Release artifacts ready in dist\:"
 Get-Content (Join-Path $repoRoot "dist\SHA256SUMS.txt")
+
+# Update WinGet manifests with the new version and installer SHA-256.
+$wingetScript = Join-Path $PSScriptRoot "update-winget-manifest.ps1"
+if ((Test-Path $setupExe) -and (Test-Path $wingetScript)) {
+    & $wingetScript
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}

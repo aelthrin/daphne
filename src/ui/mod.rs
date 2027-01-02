@@ -661,6 +661,10 @@ impl DaphneApp {
         if config.launch_with_windows {
             let _ = startup::set_startup_enabled(true);
         }
+        // Kurulumda "Windows ile başlat" seçiliyse ilk açılışta otomatik yönlendirmeyi tek seferlik bağla.
+        if config.sync_startup_auto_route(config.launch_with_windows) {
+            config.save();
+        }
         apply_md3_theme(&cc.egui_ctx, config.theme_mode);
 
         // İlk karede tam arayüzün çizilmesi için başlangıçta görünür kabul et;
@@ -2467,11 +2471,9 @@ impl DaphneApp {
                         let ok = startup::set_startup_enabled(self.config.launch_with_windows);
                         if !ok {
                             self.config.launch_with_windows = startup::is_startup_enabled();
-                        } else if self.config.launch_with_windows
-                            && !self.config.startup_auto_route_linked
-                        {
-                            self.config.auto_start_routing = true;
-                            self.config.startup_auto_route_linked = true;
+                        } else {
+                            self.config
+                                .sync_startup_auto_route(self.config.launch_with_windows);
                         }
                         self.config_dirty = true;
                     }

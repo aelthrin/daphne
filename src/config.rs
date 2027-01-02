@@ -286,6 +286,17 @@ impl AppConfig {
         self.mixer_hidden_apps.clear();
         true
     }
+
+    /// "Windows ile başlat" etkinse ve daha önce bağlanmadıysa tek seferlik olarak
+    /// "Açılışta otomatik yönlendir" ayarını açar. Değişiklik yaptıysa `true` döner.
+    pub fn sync_startup_auto_route(&mut self, startup_enabled: bool) -> bool {
+        if startup_enabled && !self.startup_auto_route_linked {
+            self.auto_start_routing = true;
+            self.startup_auto_route_linked = true;
+            return true;
+        }
+        false
+    }
 }
 
 #[cfg(test)]
@@ -360,5 +371,23 @@ mod tests {
         assert!(cfg.unhide_all_apps());
         assert!(cfg.mixer_hidden_apps.is_empty());
         assert!(!cfg.unhide_all_apps());
+    }
+
+    #[test]
+    fn startup_auto_route_links_once_and_respects_manual_disable() {
+        let mut cfg = AppConfig::default();
+        assert!(!cfg.auto_start_routing);
+        assert!(!cfg.startup_auto_route_linked);
+
+        // Kurulumda "Windows ile başlat" seçiliyse ilk açılışta otomatik yönlendirme aktifleşir.
+        assert!(cfg.sync_startup_auto_route(true));
+        assert!(cfg.auto_start_routing);
+        assert!(cfg.startup_auto_route_linked);
+
+        // Kullanıcı sonradan manuel kapattığında sonraki açılışlarda tekrar zorla açılmaz.
+        cfg.auto_start_routing = false;
+        assert!(!cfg.sync_startup_auto_route(true));
+        assert!(!cfg.auto_start_routing);
+        assert!(cfg.startup_auto_route_linked);
     }
 }
